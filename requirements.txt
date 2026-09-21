@@ -1,0 +1,16 @@
+# Dependencias para Skull Robot (Fase 1: Módulo de Habla)
+openai>=1.12.0
+edge-tts>=6.1.9
+sounddevice>=0.4.6
+soundfile>=0.12.1
+numpy>=1.24.0
+pyyaml>=6.0.1
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+
+# Dependencias para Fases Posteriores (descomentar cuando se implementen):
+# pyserial>=3.5            # Para Module 1/3 (Serial ESP32)
+# paho-mqtt>=1.6.1         # Para Module 1/3 (MQTT opcional)
+# faster-whisper>=1.0.0    # Para Module 2 (STT con micrófono)
+# torch>=2.0.0             # Para Module 4 (Silero-VAD)
+# torchaudio>=2.0.0        # Para Module 4 (Silero-VAD)

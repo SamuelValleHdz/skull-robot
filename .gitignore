@@ -1,0 +1,19 @@
+# Entorno virtual y dependencias
+venv/
+.env
+
+# Bytecode y caches de Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# IDEs y logs
+.vscode/
+.idea/
+*.log
+
+# Modelos binarios pesados (ONNX, PyTorch, checkpoints)
+models/
+*.onnx
+*.onnx.json

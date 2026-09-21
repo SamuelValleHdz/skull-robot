@@ -1,0 +1,56 @@
+# Configuración general de Skull Robot
+
+system:
+  log_level: "INFO"             # DEBUG, INFO, WARNING, ERROR
+
+llm:
+  # Servidor local de LM Studio (OpenAI compatible)
+  base_url: "http://localhost:1234/v1"
+  api_key: "lm-studio"
+  model: "llama-3.2-3b-instruct" # Modelo activo en LM Studio
+  temperature: 0.7
+  max_tokens: 250
+  timeout_seconds: 30
+
+tts:
+  engine: "piper"               # Opciones: "piper" (offline local) o "edge_tts" (online)
+
+  # Configuración de Piper TTS
+  piper:
+    model_path: "models/piper/es_MX-cortana-19669-epoch-high.onnx"
+    config_path: "models/piper/es_MX-cortana-19669-epoch-high.onnx.json"
+    speaker_id: 0               # ID de hablante (0 por defecto)
+    noise_scale: 0.667          # Escala de ruido (0.0 a 1.0)
+    length_scale: 1.0           # Escala de longitud/velocidad (0.5 a 2.0)
+    noise_w: 0.8                # Ruido W (0.0 a 1.0)
+
+  # Configuración alternativa con edge-tts
+  edge_tts:
+    voice: "es-MX-DaliaNeural"
+    rate: "+0%"
+    volume: "+0%"
+    pitch: "+0Hz"
+
+audio:
+  output_device: null           # null = predeterminado del sistema, o nombre de bocina Bluetooth
+  sample_rate: 22050            # Frecuencia de muestreo nativa de Cortana (22050 Hz)
+  bt_delay_ms: 150              # Compensación de latencia para bocina Bluetooth (en ms)
+
+servos:
+  transport: "mock"
+  serial_port: "/dev/ttyUSB0"
+  baudrate: 115200
+  timeout_neutral_ms: 2000
+
+  mouth:
+    min: 0
+    max: 60
+    neutral: 0
+  eyebrow_left:
+    min: 0
+    max: 180
+    neutral: 90
+  eyebrow_right:
+    min: 0
+    max: 180
+    neutral: 90
