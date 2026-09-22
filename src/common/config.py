@@ -21,6 +21,15 @@ class LLMConfig:
 
 
 @dataclass
+class KokoroConfig:
+    model_path: str = "models/kokoro/kokoro-v1.0.onnx"
+    voices_path: str = "models/kokoro/voices-v1.0.bin"
+    lang: str = "es"
+    speed: float = 1.0
+    blend: Dict[str, float] = field(default_factory=lambda: {"em_santa": 0.3, "em_alex": 0.7})
+
+
+@dataclass
 class PiperConfig:
     model_path: str = "models/piper/es_MX-cortana-19669-epoch-high.onnx"
     config_path: str = "models/piper/es_MX-cortana-19669-epoch-high.onnx.json"
@@ -40,15 +49,38 @@ class EdgeTTSConfig:
 
 @dataclass
 class TTSConfig:
-    engine: str = "piper"  # "piper" o "edge_tts"
+    engine: str = "kokoro"  # "kokoro", "piper" o "edge_tts"
+    kokoro: KokoroConfig = field(default_factory=KokoroConfig)
     piper: PiperConfig = field(default_factory=PiperConfig)
     edge_tts: EdgeTTSConfig = field(default_factory=EdgeTTSConfig)
 
 
 @dataclass
+class STTConfig:
+    enabled: bool = True
+    model_size: str = "base"
+    download_root: str = "models/whisper"
+    device: str = "cpu"
+    compute_type: str = "int8"
+    language: str = "es"
+    beam_size: int = 5
+    vad_filter: bool = True
+    no_speech_threshold: float = 0.6  # Descartar segmento si prob_no_habla > este valor
+
+
+@dataclass
+class MicConfig:
+    input_device: Optional[str] = None
+    sample_rate: int = 16000
+    energy_threshold: float = 0.015
+    silence_duration_s: float = 0.8
+    max_speech_duration_s: float = 15.0
+
+
+@dataclass
 class AudioConfig:
     output_device: Optional[str] = None
-    sample_rate: int = 22050
+    sample_rate: int = 24000
     bt_delay_ms: int = 150
 
 
@@ -75,6 +107,8 @@ class AppConfig:
     system: SystemConfig = field(default_factory=SystemConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
+    stt: STTConfig = field(default_factory=STTConfig)
+    mic: MicConfig = field(default_factory=MicConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     servos: ServosConfig = field(default_factory=ServosConfig)
 
@@ -94,8 +128,11 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
     sys_raw = raw.get("system", {})
     llm_raw = raw.get("llm", {})
     tts_raw = raw.get("tts", {})
+    kokoro_raw = tts_raw.get("kokoro", {})
     piper_raw = tts_raw.get("piper", {})
     edge_raw = tts_raw.get("edge_tts", {})
+    stt_raw = raw.get("stt", {})
+    mic_raw = raw.get("mic", {})
     audio_raw = raw.get("audio", {})
     servos_raw = raw.get("servos", {})
 
@@ -114,7 +151,14 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
             timeout_seconds=int(llm_raw.get("timeout_seconds", 30)),
         ),
         tts=TTSConfig(
-            engine=tts_raw.get("engine", "piper"),
+            engine=tts_raw.get("engine", "kokoro"),
+            kokoro=KokoroConfig(
+                model_path=kokoro_raw.get("model_path", "models/kokoro/kokoro-v1.0.onnx"),
+                voices_path=kokoro_raw.get("voices_path", "models/kokoro/voices-v1.0.bin"),
+                lang=kokoro_raw.get("lang", "es"),
+                speed=float(kokoro_raw.get("speed", 1.0)),
+                blend=kokoro_raw.get("blend", {"em_santa": 0.3, "em_alex": 0.7}),
+            ),
             piper=PiperConfig(
                 model_path=piper_raw.get("model_path", "models/piper/es_MX-cortana-19669-epoch-high.onnx"),
                 config_path=piper_raw.get("config_path", "models/piper/es_MX-cortana-19669-epoch-high.onnx.json"),
@@ -130,9 +174,27 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
                 pitch=edge_raw.get("pitch", "+0Hz"),
             ),
         ),
+        stt=STTConfig(
+            enabled=bool(stt_raw.get("enabled", True)),
+            model_size=stt_raw.get("model_size", "base"),
+            download_root=stt_raw.get("download_root", "models/whisper"),
+            device=stt_raw.get("device", "cpu"),
+            compute_type=stt_raw.get("compute_type", "int8"),
+            language=stt_raw.get("language", "es"),
+            beam_size=int(stt_raw.get("beam_size", 5)),
+            vad_filter=bool(stt_raw.get("vad_filter", True)),
+            no_speech_threshold=float(stt_raw.get("no_speech_threshold", 0.6)),
+        ),
+        mic=MicConfig(
+            input_device=mic_raw.get("input_device"),
+            sample_rate=int(mic_raw.get("sample_rate", 16000)),
+            energy_threshold=float(mic_raw.get("energy_threshold", 0.015)),
+            silence_duration_s=float(mic_raw.get("silence_duration_s", 0.8)),
+            max_speech_duration_s=float(mic_raw.get("max_speech_duration_s", 15.0)),
+        ),
         audio=AudioConfig(
             output_device=audio_raw.get("output_device"),
-            sample_rate=int(audio_raw.get("sample_rate", 22050)),
+            sample_rate=int(audio_raw.get("sample_rate", 24000)),
             bt_delay_ms=int(audio_raw.get("bt_delay_ms", 150)),
         ),
         servos=ServosConfig(

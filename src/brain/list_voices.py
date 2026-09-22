@@ -55,9 +55,7 @@ async def test_voice(voice_name: str, sample_text: str = "Hola, como andas") -> 
 
 def print_table(voices: List[Dict[str, Any]]) -> None:
     if not voices:
-        print("[WARNING] No se encontraron voces con los f
-        
-        iltros especificados.")
+        print("[WARNING] No se encontraron voces con los filtros especificados.")
         return
 
     print(f"\n{'Voz (ShortName)':<32} | {'Género':<8} | {'Región':<10} | {'Nombre'}")

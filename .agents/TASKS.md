@@ -1,20 +1,19 @@
 # Tareas Inmediatas (Tasks) - Skull Robot
 
-## Estado: Fase 1 (Módulo de Habla con Piper Local) Completada
+## Estado: Fase 1 (Módulo Brain: Habla, Escucha y Motores Modulares) Completada
 
 - [x] Crear estructura base de `.agents/` (AGENTS.md, ARCHITECTURE.md, ROADMAP.md, TASKS.md)
 - [x] Crear entorno virtual con Python 3.11 (`venv`) e instalar dependencias base
 - [x] Configurar LM Studio local en `http://localhost:1234/v1` con streaming
-- [x] Limpieza de modelos sobrantes (`claude`, `gevy`) y organización de Cortana en `models/piper/`
-- [x] Integrar Piper TTS como motor offline en `src/brain/tts_engine.py` con `SynthesisConfig`:
-  - `speaker_id: 0`
-  - `noise_scale: 0.667`
-  - `length_scale: 1.0`
-  - `noise_w: 0.8`
-- [x] Actualizar `config/config.yaml` y `src/common/config.py` con tipado estricto
-- [x] Parser de emociones (`[feliz]`, `[triste]`, etc.) y segmentación de oraciones en tiempo real
-- [x] Demostrador interactivo `run_speech_demo.py` probado con LM Studio y reproducción de audio
-- [x] 8 pruebas unitarias pasando al 100% (`pytest tests/`)
+- [x] Implementar módulo de escucha STT offline con `faster-whisper` (`stt_engine.py` y `mic_listener.py`)
+- [x] Demostradores interactivos funcionales: `run_speech_demo.py`, `run_stt_demo.py` y `run_voice_chat.py`
+- [x] Arquitectura de TTS modularizada con Strategy Pattern (`src/brain/tts/`):
+  - `KokoroTTSAdapter`: motor principal con blends dinámicos (perfiles masculino, femenino y Dr. Bones)
+  - `PiperTTSAdapter`: motor ligero offline local con modelo Cortana
+  - `EdgeTTSAdapter`: motor gratuito online en la nube con Dalia Neural
+  - Entrada estandarizada (`SpeechSentence`) y salida garantizada (`AudioChunk` PCM int16)
+- [x] Limpieza de modelos huérfanos (`es_ES-davefx-medium` y caché `whisper-base`, ~213 MB liberados)
+- [x] 13 pruebas unitarias pasando al 100% (`pytest tests/`)
 
 ## Próximos Pasos (Fase 2 - Controller):
 - [ ] Implementar módulo `controller`:

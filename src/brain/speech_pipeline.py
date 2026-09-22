@@ -1,7 +1,7 @@
 """Orquestador del pipeline de habla: LLM -> Buffer -> Emoción -> TTS -> Cola."""
 import asyncio
 import logging
-from typing import Optional, AsyncGenerator
+from typing import Optional, AsyncGenerator, List, Dict
 from src.common.config import AppConfig
 from src.common.types import AudioChunk, SpeechSentence, Emotion
 from src.common.logger import setup_logger, LatencyTracker
@@ -13,11 +13,12 @@ from src.brain.tts_engine import TTSEngine
 class SpeechPipeline:
     """
     Coordina la generación de habla en streaming:
-    1. Envía prompt a LM Studio
+    1. Envía prompt a LM Studio con historial conversacional
     2. Bufferiza tokens hasta completar oraciones
     3. Extrae la emoción inicial ([feliz], [triste], etc.)
     4. Envía cada oración al TTS de inmediato
     5. Coloca los AudioChunks en la cola de salida para el controlador
+    6. Mantiene la memoria de turnos a corto plazo
     """
 
     def __init__(
@@ -26,6 +27,7 @@ class SpeechPipeline:
         output_queue: Optional[asyncio.Queue] = None,
         robot_speaking_event: Optional[asyncio.Event] = None,
         logger: Optional[logging.Logger] = None,
+        max_history_messages: int = 12,
     ):
         self.config = config
         self.logger = logger or setup_logger("brain.pipeline")
@@ -36,6 +38,14 @@ class SpeechPipeline:
         self.tts = TTSEngine(config.tts, config.audio, logger=self.logger)
         self.buffer = SentenceBuffer()
         self.latency_tracker = LatencyTracker(logger=self.logger)
+
+        self.conversation_history: List[Dict[str, str]] = []
+        self.max_history_messages = max_history_messages
+
+    def reset_history(self) -> None:
+        """Limpia el historial de conversación en memoria."""
+        self.conversation_history.clear()
+        self.logger.info("[INFO] Memoria de conversación reiniciada.")
 
     async def initialize(self) -> bool:
         """Verifica la salud de los servicios externos (LM Studio, etc.)."""
@@ -49,10 +59,12 @@ class SpeechPipeline:
         self,
         user_prompt: str,
         play_audio_locally: bool = False,
+        chat_history: Optional[List[Dict[str, str]]] = None,
     ) -> AsyncGenerator[AudioChunk, None]:
         """
         Procesa una entrada de texto completa, produciendo AudioChunks a medida que el TTS los termina.
         Si play_audio_locally es True, reproduce de inmediato en la bocina.
+        Usa chat_history si se especifica; de lo contrario, usa y actualiza su historial interno.
         """
         self.latency_tracker.start_turn(user_prompt)
         self.buffer.reset()
@@ -61,12 +73,16 @@ class SpeechPipeline:
         first_token = True
         sentences_to_synthesize: asyncio.Queue[SpeechSentence] = asyncio.Queue()
         synth_finished = asyncio.Event()
+        accumulated_reply_tokens: List[str] = []
+
+        history_context = chat_history if chat_history is not None else list(self.conversation_history)
 
         # Tarea productora: LLM streaming -> SentenceBuffer -> sentences_to_synthesize
         async def _llm_worker():
             nonlocal first_token
             try:
-                async for token in self.llm.stream_tokens(user_prompt):
+                async for token in self.llm.stream_tokens(user_prompt, chat_history=history_context):
+                    accumulated_reply_tokens.append(token)
                     if first_token:
                         self.latency_tracker.mark_first_token()
                         first_token = False
@@ -112,6 +128,15 @@ class SpeechPipeline:
                     yield chunk
 
             await llm_task
+
+            # Si se usa la memoria interna, registrar el turno completado
+            if chat_history is None:
+                full_reply = "".join(accumulated_reply_tokens).strip()
+                if full_reply:
+                    self.conversation_history.append({"role": "user", "content": user_prompt})
+                    self.conversation_history.append({"role": "assistant", "content": full_reply})
+                    if len(self.conversation_history) > self.max_history_messages:
+                        self.conversation_history = self.conversation_history[-self.max_history_messages:]
 
         finally:
             self.robot_speaking_event.clear()

@@ -29,7 +29,10 @@ async def interactive_chat():
     print(f"[INFO] Conectando a LM Studio en: {config.llm.base_url}")
     print(f"[INFO] Modelo LLM: {config.llm.model}")
     print(f"[INFO] Motor TTS: {config.tts.engine.upper()}")
-    if config.tts.engine == "piper":
+    if config.tts.engine == "kokoro":
+        print(f"[INFO] Modelo Kokoro: {Path(config.tts.kokoro.model_path).name}")
+        print(f"[INFO] Voz Híbrida Dr. Bones: {config.tts.kokoro.blend} (Idioma: {config.tts.kokoro.lang}, Vel: {config.tts.kokoro.speed}x)")
+    elif config.tts.engine == "piper":
         print(f"[INFO] Voz Piper: {Path(config.tts.piper.model_path).name}")
         print(f"[INFO] Parámetros fonéticos:")
         print(f"       - Hablante (Speaker ID): {config.tts.piper.speaker_id}")

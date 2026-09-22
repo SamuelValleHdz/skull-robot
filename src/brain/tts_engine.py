@@ -1,71 +1,57 @@
-"""Motor de síntesis de voz (TTS) híbrido: Piper (offline local) y edge-tts."""
+"""Fachada y orquestador del motor de síntesis de voz (TTS)."""
 import asyncio
-import io
 import logging
-from pathlib import Path
 from typing import Optional
-import wave
 import numpy as np
 import sounddevice as sd
-import soundfile as sf
-
-import edge_tts
-import piper
 
 from src.common.config import TTSConfig, AudioConfig
-from src.common.types import SpeechSentence, AudioChunk, Emotion
+from src.common.types import SpeechSentence, AudioChunk
 from src.common.logger import setup_logger
+from src.brain.tts.base import BaseTTSAdapter
+from src.brain.tts.kokoro_adapter import KokoroTTSAdapter
+from src.brain.tts.piper_adapter import PiperTTSAdapter
+from src.brain.tts.edge_adapter import EdgeTTSAdapter
 
 
 class TTSEngine:
-    """Genera audio para cada oración usando Piper o edge-tts."""
+    """
+    Fachada que delega la síntesis al adaptador configurado (Strategy Pattern)
+    y gestiona la reproducción de audio física.
+    """
 
-    def __init__(self, tts_config: TTSConfig, audio_config: AudioConfig, logger: Optional[logging.Logger] = None):
+    def __init__(
+        self,
+        tts_config: TTSConfig,
+        audio_config: AudioConfig,
+        logger: Optional[logging.Logger] = None,
+    ):
         self.tts_config = tts_config
         self.audio_config = audio_config
         self.logger = logger or setup_logger("brain.tts")
         self._output_device_id = self._resolve_device(audio_config.output_device)
+        self.adapter: Optional[BaseTTSAdapter] = None
 
-        self._piper_voice: Optional[piper.PiperVoice] = None
-        self._syn_config: Optional[piper.config.SynthesisConfig] = None
+        self._init_adapter()
 
-        if self.tts_config.engine == "piper":
-            self._init_piper()
+    def _init_adapter(self) -> None:
+        """Instancia únicamente el adaptador activo según la configuración."""
+        engine_name = self.tts_config.engine.lower().strip()
+        self.logger.info(f"[INFO] Inicializando adaptador TTS: '{engine_name}'")
 
-    def _init_piper(self) -> None:
-        """Inicializa el modelo de Piper local."""
-        model_p = Path(self.tts_config.piper.model_path)
-        config_p = Path(self.tts_config.piper.config_path)
-
-        if not model_p.is_absolute():
-            # Resolver relativo a la raíz del proyecto
-            root = Path(__file__).resolve().parent.parent.parent
-            model_p = root / model_p
-            config_p = root / config_p
-
-        if not model_p.exists():
-            self.logger.error(f"[ERROR] Modelo de Piper no encontrado en: {model_p}")
-            return
-
-        try:
-            self._piper_voice = piper.PiperVoice.load(
-                model_path=str(model_p),
-                config_path=str(config_p) if config_p.exists() else None,
+        if engine_name == "kokoro":
+            self.adapter = KokoroTTSAdapter(self.tts_config.kokoro, logger=self.logger)
+        elif engine_name == "piper":
+            self.adapter = PiperTTSAdapter(self.tts_config.piper, logger=self.logger)
+        elif engine_name == "edge_tts":
+            self.adapter = EdgeTTSAdapter(self.tts_config.edge_tts, logger=self.logger)
+        else:
+            self.logger.error(
+                f"[ERROR] Motor TTS desconocido '{engine_name}'. Opciones válidas: 'kokoro', 'piper', 'edge_tts'."
             )
-            self._syn_config = piper.config.SynthesisConfig(
-                speaker_id=self.tts_config.piper.speaker_id,
-                noise_scale=self.tts_config.piper.noise_scale,
-                length_scale=self.tts_config.piper.length_scale,
-                noise_w_scale=self.tts_config.piper.noise_w,
-            )
-            self.logger.info(
-                f"[SUCCESS] Modelo Piper '{model_p.name}' cargado (sample_rate={self._piper_voice.config.sample_rate}Hz)"
-            )
-        except Exception as e:
-            self.logger.error(f"[ERROR] No se pudo cargar el modelo de Piper: {e}", exc_info=True)
 
     def _resolve_device(self, target_name: Optional[str]) -> Optional[int]:
-        """Busca el ID del dispositivo de audio por nombre; si no lo halla, usa el default."""
+        """Busca el ID del dispositivo de audio por nombre; si no lo halla, usa el default del sistema."""
         if not target_name:
             return None
 
@@ -86,98 +72,15 @@ class TTSEngine:
         return None
 
     async def synthesize(self, sentence: SpeechSentence) -> Optional[AudioChunk]:
-        """Sintetiza una oración con el motor seleccionado."""
-        if not sentence.text.strip():
+        """
+        Sintetiza una oración delegando en el adaptador activo.
+        Garantiza la salida de un AudioChunk estandarizado.
+        """
+        if not self.adapter:
+            self.logger.error("[ERROR] No hay ningún adaptador TTS activo para sintetizar.")
             return None
 
-        if self.tts_config.engine == "piper":
-            return await self._synthesize_piper(sentence)
-        else:
-            return await self._synthesize_edge(sentence)
-
-    async def _synthesize_piper(self, sentence: SpeechSentence) -> Optional[AudioChunk]:
-        """Sintetiza localmente con Piper usando los parámetros de SynthesisConfig."""
-        if not self._piper_voice:
-            self.logger.error("[ERROR] Piper no está inicializado.")
-            return None
-
-        loop = asyncio.get_running_loop()
-
-        def _synth_blocking() -> Optional[AudioChunk]:
-            try:
-                bio = io.BytesIO()
-                with wave.open(bio, "wb") as wav_file:
-                    self._piper_voice.synthesize_wav(
-                        sentence.text,
-                        wav_file,
-                        syn_config=self._syn_config,
-                    )
-
-                bio.seek(0)
-                float_data, sr = sf.read(bio, dtype="float32")
-
-                if float_data.ndim > 1:
-                    float_data = float_data.mean(axis=1)
-
-                duration_ms = (len(float_data) / sr) * 1000.0
-                pcm_int16 = (np.clip(float_data, -1.0, 1.0) * 32767.0).astype(np.int16)
-                pcm_bytes = pcm_int16.tobytes()
-
-                return AudioChunk(
-                    pcm_data=pcm_bytes,
-                    sample_rate=sr,
-                    emotion=sentence.emotion,
-                    sentence_index=sentence.sentence_index,
-                    is_final=sentence.is_final,
-                    duration_ms=duration_ms,
-                )
-            except Exception as e:
-                self.logger.error(f"[ERROR] Error al sintetizar con Piper '{sentence.text}': {e}")
-                return None
-
-        return await loop.run_in_executor(None, _synth_blocking)
-
-    async def _synthesize_edge(self, sentence: SpeechSentence) -> Optional[AudioChunk]:
-        """Sintetiza con edge-tts."""
-        try:
-            communicate = edge_tts.Communicate(
-                text=sentence.text,
-                voice=self.tts_config.edge_tts.voice,
-                rate=self.tts_config.edge_tts.rate,
-                volume=self.tts_config.edge_tts.volume,
-                pitch=self.tts_config.edge_tts.pitch,
-            )
-
-            raw_mp3 = bytearray()
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    raw_mp3.extend(chunk["data"])
-
-            if not raw_mp3:
-                return None
-
-            with io.BytesIO(raw_mp3) as bio:
-                float_data, sr = sf.read(bio, dtype="float32")
-
-            if float_data.ndim > 1:
-                float_data = float_data.mean(axis=1)
-
-            duration_ms = (len(float_data) / sr) * 1000.0
-            pcm_int16 = (np.clip(float_data, -1.0, 1.0) * 32767.0).astype(np.int16)
-            pcm_bytes = pcm_int16.tobytes()
-
-            return AudioChunk(
-                pcm_data=pcm_bytes,
-                sample_rate=sr,
-                emotion=sentence.emotion,
-                sentence_index=sentence.sentence_index,
-                is_final=sentence.is_final,
-                duration_ms=duration_ms,
-            )
-
-        except Exception as e:
-            self.logger.error(f"[ERROR] Fallo al sintetizar oración con edge-tts '{sentence.text}': {e}")
-            return None
+        return await self.adapter.synthesize(sentence)
 
     async def play_chunk(self, chunk: AudioChunk) -> None:
         """Reproduce un AudioChunk en el dispositivo configurado de forma asíncrona."""

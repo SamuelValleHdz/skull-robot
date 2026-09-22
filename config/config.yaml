@@ -5,15 +5,38 @@ system:
 
 llm:
   # Servidor local de LM Studio (OpenAI compatible)
-  base_url: "http://localhost:1234/v1"
+  base_url: "http://192.168.100.46:1234/v1"
   api_key: "lm-studio"
-  model: "llama-3.2-3b-instruct" # Modelo activo en LM Studio
+  model: "gemma-4-e4b-uncensored-hauhaucs-aggressive" # Modelo activo en LM Studio
   temperature: 0.7
   max_tokens: 250
   timeout_seconds: 30
 
 tts:
-  engine: "piper"               # Opciones: "piper" (offline local) o "edge_tts" (online)
+  engine: "kokoro"              # Opciones: "kokoro" (offline neuronal), "piper" (offline ligero), "edge_tts" (online)
+
+  # Configuración de Kokoro TTS
+  kokoro:
+    model_path: "models/kokoro/kokoro-v1.0.onnx"
+    voices_path: "models/kokoro/voices-v1.0.bin"
+    lang: "es"
+    speed: 1.0
+
+    # --- PERFILES DE VOZ KOKORO DISPONIBLES ---
+    # 1. Perfil Masculino (Alex + Lewis) [ACTIVO]:
+    blend:
+      em_alex: 0.6
+      bm_lewis: 0.4
+
+    # 2. Perfil Femenino (Sky + Bella):
+    # blend:
+    #   af_sky: 0.4
+    #   af_bella: 0.6
+
+    # 3. Perfil Dr. Bones / Grave (Santa + Alex):
+    # blend:
+    #   em_santa: 0.3
+    #   em_alex: 0.7
 
   # Configuración de Piper TTS
   piper:
@@ -33,8 +56,26 @@ tts:
 
 audio:
   output_device: null           # null = predeterminado del sistema, o nombre de bocina Bluetooth
-  sample_rate: 22050            # Frecuencia de muestreo nativa de Cortana (22050 Hz)
+  sample_rate: 24000            # Frecuencia de muestreo nativa de Kokoro (24000 Hz)
   bt_delay_ms: 150              # Compensación de latencia para bocina Bluetooth (en ms)
+
+stt:
+  enabled: true
+  model_size: "small"           # "tiny", "base", "small" — small = mejor balance calidad/velocidad
+  download_root: "models/whisper"
+  device: "cpu"                 # "cpu"
+  compute_type: "int8"          # "int8" optimizado para CPU Ryzen
+  language: "es"                # Idioma español
+  beam_size: 5
+  vad_filter: true              # Filtro VAD interno de faster-whisper
+  no_speech_threshold: 0.6      # Descartar segmento si Whisper cree que no hay voz (0.0-1.0)
+
+mic:
+  input_device: null            # null = predeterminado del sistema (PipeWire/PulseAudio)
+  sample_rate: 16000            # 16000 Hz nativo para Whisper
+  energy_threshold: 0.015       # Umbral RMS de volumen para detectar habla
+  silence_duration_s: 0.8       # Silencio en segundos para cerrar oración
+  max_speech_duration_s: 15.0   # Duración máxima continua por oración
 
 servos:
   transport: "mock"
