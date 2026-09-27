@@ -63,7 +63,8 @@ class LMStudioClient:
         """
         Envía el mensaje a LM Studio y produce un generador asíncrono con los tokens del stream.
         """
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        prompt = self.config.system_prompt if self.config.system_prompt else SYSTEM_PROMPT
+        messages = [{"role": "system", "content": prompt}]
 
         if chat_history:
             messages.extend(chat_history)

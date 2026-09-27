@@ -18,6 +18,7 @@ class LLMConfig:
     temperature: float = 0.7
     max_tokens: int = 250
     timeout_seconds: int = 30
+    system_prompt: Optional[str] = None
 
 
 @dataclass
@@ -149,6 +150,7 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
             temperature=float(llm_raw.get("temperature", 0.7)),
             max_tokens=int(llm_raw.get("max_tokens", 250)),
             timeout_seconds=int(llm_raw.get("timeout_seconds", 30)),
+            system_prompt=llm_raw.get("system_prompt"),
         ),
         tts=TTSConfig(
             engine=tts_raw.get("engine", "kokoro"),
