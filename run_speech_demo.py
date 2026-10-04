@@ -6,6 +6,7 @@ Conecta: Prompt -> LM Studio (streaming) -> Buffer -> Emotion Parser -> Piper TT
 import asyncio
 import sys
 from pathlib import Path
+from typing import Optional
 
 # Asegurar que el directorio raíz esté en el PYTHONPATH
 ROOT_DIR = Path(__file__).resolve().parent
@@ -70,14 +71,21 @@ async def interactive_chat():
 
             print("\n[ROBOT PENSANDO Y HABLANDO...]")
 
-            # Procesar el turno de habla en streaming y reproducir audio en tiempo real
-            async for chunk in pipeline.process_text_prompt(user_input, play_audio_locally=True):
+            # Procesar en paralelo: reproducir una frase mientras se sintetiza la siguiente
+            playback_task: Optional[asyncio.Task] = None
+            async for chunk in pipeline.process_text_prompt(user_input, play_audio_locally=False):
                 print(
                     f"  -> Frase #{chunk.sentence_index} lista | "
                     f"Emoción: [{chunk.emotion.value.upper()}] | "
                     f"Duración: {chunk.duration_ms:.0f} ms | "
                     f"Final: {chunk.is_final}"
                 )
+                if playback_task and not playback_task.done():
+                    await playback_task
+                playback_task = asyncio.create_task(pipeline.tts.play_chunk(chunk))
+
+            if playback_task and not playback_task.done():
+                await playback_task
 
         except (KeyboardInterrupt, EOFError):
             print("\n[INFO] Interrupción detectada. Saliendo limpiamente...")

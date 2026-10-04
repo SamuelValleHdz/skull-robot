@@ -12,6 +12,7 @@ Dependencias en ejecución:
 import asyncio
 import sys
 from pathlib import Path
+from typing import Optional
 
 ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
@@ -22,6 +23,7 @@ from src.common.logger import setup_logger
 from src.brain.stt_engine import STTEngine
 from src.brain.mic_listener import MicListener
 from src.brain.speech_pipeline import SpeechPipeline
+from src.controller.skull_controller import SkullRobotController
 
 # Palabras que disparan el cierre limpio del bucle
 EXIT_WORDS = {"salir", "exit", "adiós", "adios", "bye", "quit", "q"}
@@ -42,15 +44,19 @@ async def voice_chat_loop() -> None:
     print(f"[INFO] Modelo STT        : Whisper '{config.stt.model_size}' ({config.stt.device})")
     print(f"[INFO] LM Studio URL     : {config.llm.base_url}")
     print(f"[INFO] Modelo LLM        : {config.llm.model}")
+    print(f"[INFO] Servos Transport  : {config.servos.transport.upper()}")
     print(f"[INFO] Umbral de voz RMS : {config.mic.energy_threshold}")
     print(f"[INFO] Ventana de silencio: {config.mic.silence_duration_s}s")
     print("-" * 70)
 
     # --- Cargar componentes ---
-    print("[INFO] Cargando modelos en memoria (Whisper + TTS)... espera un momento.")
+    print("[INFO] Cargando modelos en memoria (Whisper + TTS + Controller)... espera un momento.")
     stt = STTEngine(config.stt, logger=logger)
     mic = MicListener(config.mic, logger=logger)
     pipeline = SpeechPipeline(config, logger=logger)
+    controller = SkullRobotController(config, logger=logger)
+
+    await controller.initialize()
 
     # --- Verificar LM Studio ---
     print("[INFO] Verificando conexión con LM Studio...")
@@ -106,16 +112,33 @@ async def voice_chat_loop() -> None:
 
             # Anti-eco ON: silenciamos el micrófono mientras el robot habla
             mic.is_robot_speaking = True
+            playback_task: Optional[asyncio.Task] = None
+
             try:
-                async for chunk in pipeline.process_text_prompt(user_text, play_audio_locally=True):
+                async for chunk in pipeline.process_text_prompt(user_text, play_audio_locally=False):
                     print(
                         f"  -> Frase #{chunk.sentence_index} | "
                         f"Emoción: [{chunk.emotion.value.upper()}] | "
                         f"{chunk.duration_ms:.0f} ms"
                     )
+                    # Esperar a que la frase anterior termine de reproducirse
+                    # (ya que la siguiente ya está sintetizada y lista en memoria)
+                    if playback_task and not playback_task.done():
+                        await playback_task
+
+                    # Lanzar reproducción de esta frase en background mientras el
+                    # pipeline ya empieza a sintetizar la siguiente de fondo
+                    playback_task = asyncio.create_task(
+                        controller.play_audio_and_move(chunk)
+                    )
+
+                # Esperar a que la última frase termine
+                if playback_task and not playback_task.done():
+                    await playback_task
+
             finally:
                 # Pequeña pausa de cola para que no queden residuos de audio en el buffer
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.2)
                 # Anti-eco OFF: volvemos a escuchar
                 mic.is_robot_speaking = False
 
@@ -124,8 +147,9 @@ async def voice_chat_loop() -> None:
     except Exception as e:
         logger.error(f"[ERROR] Error inesperado en el bucle principal: {e}", exc_info=True)
     finally:
+        await controller.shutdown()
         await mic.stop()
-        print("[SUCCESS] Micrófono liberado. Sesión de voz finalizada.\n")
+        print("[SUCCESS] Recursos liberados. Sesión de voz finalizada.\n")
 
 
 def main() -> None:

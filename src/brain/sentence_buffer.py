@@ -18,7 +18,7 @@ class SentenceBuffer:
     emite oraciones completas en cuanto se detecta un delimitador.
     """
 
-    def __init__(self, min_chars: int = 4):
+    def __init__(self, min_chars: int = 30):
         self.min_chars = min_chars
         self.raw_buffer = ""
         self.detected_emotion: Emotion = Emotion.NEUTRAL
@@ -56,10 +56,11 @@ class SentenceBuffer:
             return []
 
         ready_sentences: List[SpeechSentence] = []
+        search_start = 0
 
         while True:
-            # Buscar delimitadores en self.raw_buffer
-            match = DELIMITER_PATTERN.search(self.raw_buffer)
+            # Buscar delimitadores en self.raw_buffer a partir de search_start
+            match = DELIMITER_PATTERN.search(self.raw_buffer, search_start)
             if not match:
                 break
 
@@ -73,28 +74,31 @@ class SentenceBuffer:
             if last_word in ABBREVIATIONS:
                 # Es abreviatura, buscamos el siguiente delimitador más adelante
                 search_start = end_pos
-                next_match = DELIMITER_PATTERN.search(self.raw_buffer, search_start)
-                if not next_match:
-                    # No hay más delimitadores aún, esperamos más tokens
-                    break
-                end_pos = next_match.end()
-                candidate = self.raw_buffer[:end_pos]
+                continue
 
             clean = clean_text_for_tts(candidate)
-            if len(clean) >= self.min_chars:
-                ready_sentences.append(
-                    SpeechSentence(
-                        text=clean,
-                        emotion=self.detected_emotion,
-                        sentence_index=self.sentence_index,
-                        is_final=False,
-                    )
+            if len(clean) < self.min_chars:
+                # El texto es muy corto aún (ej: "¡No!"), seguimos acumulando
+                search_start = end_pos
+                continue
+
+            # Extraer emoción dinámica de esta frase si viene una etiqueta nueva
+            chunk_emotion, clean_text = extract_emotion(candidate)
+            if chunk_emotion != Emotion.NEUTRAL:
+                self.detected_emotion = chunk_emotion
+            clean = clean_text_for_tts(clean_text)
+
+            ready_sentences.append(
+                SpeechSentence(
+                    text=clean,
+                    emotion=self.detected_emotion,
+                    sentence_index=self.sentence_index,
+                    is_final=False,
                 )
-                self.sentence_index += 1
-                self.raw_buffer = self.raw_buffer[end_pos:]
-            else:
-                # El texto es muy corto aún, rompemos para acumular más
-                break
+            )
+            self.sentence_index += 1
+            self.raw_buffer = self.raw_buffer[end_pos:]
+            search_start = 0
 
         return ready_sentences
 
@@ -103,7 +107,14 @@ class SentenceBuffer:
         self._check_emotion()
         ready_sentences: List[SpeechSentence] = []
 
-        clean = clean_text_for_tts(self.raw_buffer)
+        if not self.raw_buffer.strip():
+            return ready_sentences
+
+        chunk_emotion, clean_rem = extract_emotion(self.raw_buffer)
+        if chunk_emotion != Emotion.NEUTRAL:
+            self.detected_emotion = chunk_emotion
+
+        clean = clean_text_for_tts(clean_rem)
         if clean and len(clean) >= 2:
             ready_sentences.append(
                 SpeechSentence(

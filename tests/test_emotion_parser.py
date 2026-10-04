@@ -32,3 +32,14 @@ def test_clean_text_for_tts():
     assert "*" not in cleaned
     assert "#" not in cleaned
     assert "Estoy muy triste hoy..." in cleaned
+
+
+def test_extract_emotion_synonyms():
+    text = "[cínico] ¿Servos mal? Por favor..."
+    emotion, clean = extract_emotion(text)
+    assert emotion == Emotion.ENOJADO
+    assert clean == "¿Servos mal? Por favor..."
+
+    text2 = "[alegre] ¡Qué buen chiste!"
+    emotion2, clean2 = extract_emotion(text2)
+    assert emotion2 == Emotion.FELIZ

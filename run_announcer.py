@@ -19,6 +19,7 @@ from src.common.config import load_config
 from src.common.logger import setup_logger
 from src.brain.tts_engine import TTSEngine
 from src.brain.sentence_buffer import SentenceBuffer
+from src.controller.skull_controller import SkullRobotController
 
 SAMPLE_PROMO = (
     "¡Hola a todos! ¿Tienes una idea genial en mente? ¡En Capa 101 la hacemos realidad! "
@@ -28,8 +29,8 @@ SAMPLE_PROMO = (
 )
 
 
-async def speak_text(text: str, tts: TTSEngine, logger) -> None:
-    """Divide el texto en oraciones y las sintetiza secuencialmente."""
+async def speak_text(text: str, tts: TTSEngine, controller: SkullRobotController, logger) -> None:
+    """Divide el texto en oraciones y las sintetiza con pipelining para flujo continuo."""
     buffer = SentenceBuffer()
     sentences = buffer.feed(text) + buffer.flush()
 
@@ -38,11 +39,20 @@ async def speak_text(text: str, tts: TTSEngine, logger) -> None:
         return
 
     print(f"\n[ROBOT LOCUTOR ({len(sentences)} oraciones)...]")
+    playback_task: Optional[asyncio.Task] = None
+
     for sent in sentences:
         print(f"  -> Hablando: \"{sent.text}\"")
+        # Sintetizar la siguiente oración mientras la anterior suena en la bocina
         chunk = await tts.synthesize(sent)
         if chunk:
-            await tts.play_chunk(chunk)
+            if playback_task and not playback_task.done():
+                await playback_task
+            playback_task = asyncio.create_task(controller.play_audio_and_move(chunk))
+
+    if playback_task and not playback_task.done():
+        await playback_task
+
     print("[SUCCESS] Fin del anuncio.\n")
 
 
@@ -61,13 +71,17 @@ async def announcer_loop(initial_text: Optional[str] = None) -> None:
         print(f"[INFO] Modelo Piper     : {Path(config.tts.piper.model_path).name}")
     else:
         print(f"[INFO] Voz edge-tts     : {config.tts.edge_tts.voice}")
+    print(f"[INFO] Servos Transport : {config.servos.transport.upper()}")
     print("-" * 70)
 
     tts = TTSEngine(config.tts, config.audio, logger=logger)
+    controller = SkullRobotController(config, logger=logger)
+    await controller.initialize()
 
     # Si se pasó un texto directo como argumento al ejecutar
     if initial_text:
-        await speak_text(initial_text, tts, logger)
+        await speak_text(initial_text, tts, controller, logger)
+        await controller.shutdown()
         return
 
     print("[SUCCESS] Sistema listo. Escribe el texto que quieres que diga el robot.")
@@ -88,13 +102,16 @@ async def announcer_loop(initial_text: Optional[str] = None) -> None:
                 break
 
             text_to_speak = user_input if user_input else SAMPLE_PROMO
-            await speak_text(text_to_speak, tts, logger)
+            await speak_text(text_to_speak, tts, controller, logger)
 
         except (KeyboardInterrupt, EOFError):
             print("\n[INFO] Interrupción detectada. Saliendo limpiamente...")
             break
         except Exception as e:
             logger.error(f"[ERROR] Error durante la locución: {e}", exc_info=True)
+        finally:
+            pass
+    await controller.shutdown()
 
 
 def main():
