@@ -1,0 +1,550 @@
+"""
+run_sing_monitor.py: Modo canto v3 con extracción Mid/Side y micro-modulación vocal.
+
+Captura el monitor estéreo de PipeWire (sin micrófono) y aísla la voz cancelando
+los instrumentos abiertos a los lados (guitarras, synths, reverb).
+
+Controles en caliente:
+  [V/v] Subir / bajar umbral de voz mínima (+/- 0.0005)
+  [C/c] Ajustar cancelación estéreo (Mid/Side contrast)
+  [S/s] Sensibilidad / curva de apertura de boca
+  [M/m] Profundidad de vibrato en notas largas
+  [R/r] Reiniciar AGC
+  [Q/q] Salir y preguntar si guardar en config.yaml
+"""
+import asyncio
+import math
+import os
+import re
+import select
+import shutil
+import sys
+import termios
+import tty
+from typing import AsyncIterator, Optional, Tuple
+
+import numpy as np
+from scipy.signal import butter, sosfilt, sosfilt_zi
+
+from src.common.config import load_config
+from src.common.types import ServoCommand
+from src.controller.skull_controller import SkullRobotController
+from src.controller.transport import MockTransport
+
+SAMPLE_RATE = 16000              # 16 kHz
+HOP = 320                        # 20 ms por cuadro (50 Hz)
+VAD_WINDOW = 512
+FRAME_S = HOP / SAMPLE_RATE
+
+
+class VocalBandFilter:
+    """Pasa-banda Butterworth con estado persistente."""
+
+    def __init__(self, low_hz: float, high_hz: float, fs: int = SAMPLE_RATE):
+        self.sos = butter(4, [low_hz, high_hz], btype="bandpass", fs=fs, output="sos")
+        self.zi = sosfilt_zi(self.sos) * 0.0
+
+    def process(self, frame: np.ndarray) -> np.ndarray:
+        out, self.zi = sosfilt(self.sos, frame, zi=self.zi)
+        return out
+
+
+class VocalEnvelope:
+    """Envolvente relativa con detección de sílabas y micro-modulación (vibrato) en notas largas."""
+
+    MIN_RANGE = 0.002
+    CLOSE_LEVEL = 0.08
+
+    def __init__(self, max_mouth: int, agc_window_s: float, curve: float, vibrato_depth: float = 0.15):
+        self.max_mouth = max_mouth
+        self.curve = curve
+        self.vibrato_depth = vibrato_depth
+        self.att = 1.0 - math.exp(-FRAME_S / 0.015)   # Ataque ~15 ms
+        self.rel = 1.0 - math.exp(-FRAME_S / 0.060)   # Caída ~60 ms
+        self.peak_decay = math.exp(-FRAME_S / agc_window_s)
+        self.sustain_frames = 0
+        self.time_s = 0.0
+        self.reset()
+
+    def reset(self) -> None:
+        self.env = 0.0
+        self.floor: Optional[float] = None
+        self.peak = 0.0
+        self.sustain_frames = 0
+        self.time_s = 0.0
+
+    def process(self, rms: float, voice_active: bool) -> Tuple[int, float]:
+        self.time_s += FRAME_S
+        coef = self.att if rms > self.env else self.rel
+        self.env += (rms - self.env) * coef
+
+        if self.floor is None:
+            self.floor = self.env
+            self.peak = self.env
+
+        # Piso dinámico: baja rápido en pausas, sube lento
+        self.floor += (self.env - self.floor) * (0.25 if self.env < self.floor else 0.006)
+        # Pico dinámico
+        self.peak = max(self.env, self.floor + (self.peak - self.floor) * self.peak_decay)
+
+        span = self.peak - self.floor
+        level = 0.0 if span < self.MIN_RANGE else min(1.0, max(0.0, (self.env - self.floor) / span))
+
+        if not voice_active or level < self.CLOSE_LEVEL:
+            self.sustain_frames = 0
+            return 0, level if voice_active else 0.0
+
+        # Seguimiento de notas sostenidas
+        if level > 0.20:
+            self.sustain_frames += 1
+        else:
+            self.sustain_frames = max(0, self.sustain_frames - 2)
+
+        # Micro-modulación orgánica (4.2 Hz) si la nota se alarga más de ~180 ms
+        mod = 1.0
+        if self.sustain_frames > 9 and self.vibrato_depth > 0:
+            vib = math.sin(self.time_s * 2.0 * math.pi * 4.2)
+            mod = 1.0 + (vib * self.vibrato_depth)
+
+        modulated_level = min(1.0, max(0.0, level * mod))
+        return int(round((modulated_level ** self.curve) * self.max_mouth)), level
+
+
+class EyebrowExpression:
+    """Cejas: acompañan la música en solos y suben con notas vocales."""
+
+    def __init__(self, base: int, peak: int):
+        self.base = base
+        self.peak = peak
+        self.slow = 0.0
+
+    def update(self, music_energy: float, voice_level: float, voice_active: bool) -> int:
+        target = voice_level if voice_active else min(1.0, music_energy * 2.5) * 0.35
+        alpha = 0.08 if target > self.slow else 0.03
+        self.slow += (target - self.slow) * alpha
+        return int(round(self.base + (self.peak - self.base) * self.slow))
+
+
+class SystemAudioCapture:
+    """Captura estéreo PipeWire nativa con selección de dispositivo en caliente."""
+
+    def __init__(self, fixed_source: Optional[str], latency_ms: int):
+        self.fixed_source = fixed_source
+        self.latency_ms = latency_ms
+        self.current_source: Optional[str] = None
+        self.current_label: str = "Iniciando..."
+        self.sinks: list[Tuple[str, str]] = []  # [(sink_name, description), ...]
+        self.selected_idx: int = 0              # 0 = Auto, 1..N = Dispositivo específico
+        self.switch_event = asyncio.Event()
+
+    async def refresh_sinks(self) -> list[Tuple[str, str]]:
+        """Obtiene la lista de salidas de audio con nombres legibles."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "pactl", "list", "sinks",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await proc.communicate()
+            sinks: list[Tuple[str, str]] = []
+            curr_name = ""
+            curr_desc = ""
+            for raw_line in out.decode().splitlines():
+                line = raw_line.strip()
+                if line.startswith("Sink #"):
+                    if curr_name and curr_desc:
+                        sinks.append((curr_name, curr_desc))
+                    curr_name, curr_desc = "", ""
+                elif line.startswith("Name:"):
+                    curr_name = line.split(":", 1)[1].strip()
+                elif line.startswith("Description:"):
+                    curr_desc = line.split(":", 1)[1].strip()
+            if curr_name and curr_desc:
+                sinks.append((curr_name, curr_desc))
+            self.sinks = sinks
+            return sinks
+        except Exception:
+            return []
+
+    def cycle_device(self, step: int = 1) -> None:
+        """Avanza al siguiente dispositivo de audio en vivo."""
+        total_options = 1 + len(self.sinks)  # 0 es Auto
+        self.selected_idx = (self.selected_idx + step) % max(1, total_options)
+        self.switch_event.set()
+
+    async def _resolve_target(self) -> Tuple[Optional[str], str]:
+        if self.fixed_source:
+            src = self.fixed_source if self.fixed_source.endswith(".monitor") else f"{self.fixed_source}.monitor"
+            return src, f"Fijo: {self.fixed_source}"
+
+        await self.refresh_sinks()
+
+        # Selección Manual
+        if 0 < self.selected_idx <= len(self.sinks):
+            sink_name, sink_desc = self.sinks[self.selected_idx - 1]
+            idx_tag = f"[{self.selected_idx}/{len(self.sinks)}]"
+            return f"{sink_name}.monitor", f"{idx_tag} Manual: {sink_desc}"
+
+        # Modo Auto (índice 0): 1) Buscar si hay algún sink en RUNNING
+        proc_short = await asyncio.create_subprocess_exec(
+            "pactl", "list", "short", "sinks",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out_short, _ = await proc_short.communicate()
+        running_sink = None
+        for line in out_short.decode().splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[4] == "RUNNING":
+                running_sink = parts[1]
+                break
+
+        if running_sink:
+            desc = next((d for n, d in self.sinks if n == running_sink), running_sink)
+            return f"{running_sink}.monitor", f"[Auto] Activo: {desc}"
+
+        # Fallback a default sink
+        proc_def = await asyncio.create_subprocess_exec(
+            "pactl", "get-default-sink",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out_def, _ = await proc_def.communicate()
+        def_sink = out_def.decode().strip()
+        if def_sink:
+            desc = next((d for n, d in self.sinks if n == def_sink), def_sink)
+            return f"{def_sink}.monitor", f"[Auto] Default: {desc}"
+
+        return None, "Sin audio"
+
+    async def frames(self) -> AsyncIterator[Optional[Tuple[np.ndarray, np.ndarray]]]:
+        """Entrega cuadros float32 (mid, side). None = sin audio."""
+        loop = asyncio.get_running_loop()
+        nbytes = HOP * 2 * 2  # 2 canales, int16 = 1280 bytes
+        backoff = 0.5
+
+        while True:
+            self.switch_event.clear()
+            source, label = await self._resolve_target()
+            self.current_source = source
+            self.current_label = label
+
+            if not source:
+                yield None
+                await asyncio.sleep(backoff)
+                backoff = min(3.0, backoff * 1.5)
+                continue
+
+            proc = await asyncio.create_subprocess_exec(
+                "parec", "-d", source, f"--latency-msec={self.latency_ms}",
+                f"--rate={SAMPLE_RATE}", "--channels=2", "--format=s16le",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+
+            last_auto_check = loop.time()
+            try:
+                while True:
+                    if self.switch_event.is_set():
+                        break
+
+                    try:
+                        data = await asyncio.wait_for(proc.stdout.readexactly(nbytes), timeout=0.1)
+                    except asyncio.TimeoutError:
+                        yield None
+                        continue
+
+                    backoff = 0.5
+                    stereo = np.frombuffer(data, dtype=np.int16).reshape(-1, 2).astype(np.float32) / 32768.0
+                    left, right = stereo[:, 0], stereo[:, 1]
+                    mid = 0.5 * (left + right)
+                    side = 0.5 * (left - right)
+                    yield mid, side
+
+                    # En modo Auto, verificar si la música cambió de salida cada 1.5s
+                    if self.selected_idx == 0 and not self.fixed_source and (loop.time() - last_auto_check > 1.5):
+                        last_auto_check = loop.time()
+                        new_source, new_label = await self._resolve_target()
+                        if new_source and new_source != source:
+                            break
+            except asyncio.IncompleteReadError:
+                yield None
+                await asyncio.sleep(backoff)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+
+
+class RawTerminal:
+    """Modo cbreak para lectura de teclas en vivo sin parpadeo."""
+
+    def __init__(self):
+        self.is_tty = sys.stdin.isatty()
+        self.fd = sys.stdin.fileno() if self.is_tty else None
+        self.old_settings = None
+
+    def __enter__(self):
+        if self.is_tty and self.fd is not None:
+            self.old_settings = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)
+            sys.stdout.write("\033[?25l\033[2J\033[H")
+            sys.stdout.flush()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.is_tty and self.fd is not None and self.old_settings is not None:
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old_settings)
+            sys.stdout.write("\033[?25h\033[0m\n")
+            sys.stdout.flush()
+
+    def get_key(self) -> Optional[str]:
+        if self.is_tty and self.fd is not None:
+            r, _, _ = select.select([self.fd], [], [], 0)
+            if r:
+                return sys.stdin.read(1)
+        return None
+
+
+def bar(val: float, max_val: float, width: int = 14) -> str:
+    if max_val <= 0:
+        filled = 0
+    else:
+        ratio = min(1.0, max(0.0, val / max_val))
+        filled = int(round(ratio * width))
+    return "█" * filled + "░" * (width - filled)
+
+
+def render_dashboard(
+    source: str,
+    device_label: str,
+    hw_status: str,
+    mid_rms: float,
+    side_rms: float,
+    vocal_rms: float,
+    prob: float,
+    voice_thresh: float,
+    side_cancel: float,
+    active: bool,
+    floor: float,
+    peak: float,
+    level: float,
+    curve: float,
+    vibrato: float,
+    mouth: int,
+    max_mouth: int,
+    brow: int,
+) -> None:
+    gate_badge = "\033[1;32m[  VOZ AL CENTRO  ]\033[0m" if active else "\033[1;33m[ INSTRUMENTAL / LADOS ]\033[0m"
+
+    out = (
+        "\033[H"
+        "\033[1;36m╔══════════════════════════════════════════════════════════════════════╗\033[0m\n"
+        "\033[1;36m║     SKULL ROBOT — MODO CANTO v3 (MID/SIDE & MICRO-MODULACIÓN)        ║\033[0m\n"
+        "\033[1;36m╚══════════════════════════════════════════════════════════════════════╝\033[0m\n"
+        f" Salida activa  : \033[1;36m{device_label[:46]:<46}\033[0m \033[0;33m[D: Cambiar]\033[0m\n"
+        f" Monitor        : {source[:48]:<48}\n"
+        f" Hardware ESP32 : {hw_status:<48}\n\n"
+        "\033[1;33m [1] EXTRACCIÓN ESTÉREO (MID/SIDE)\033[0m\n"
+        f"     Centro (Mid)     : [{bar(mid_rms, 0.05)}] {mid_rms:.4f}  (Voz + Centro)\n"
+        f"     Lados (Side)     : [{bar(side_rms, 0.05)}] {side_rms:.4f}  (Guitarras/Synths)\n"
+        f"     Voz aislada      : [{bar(vocal_rms, 0.05)}] \033[1;32m{vocal_rms:.4f}\033[0m  (Mid - Lados)\n\n"
+        "\033[1;33m [2] DETECCIÓN Y DISCRIMINACIÓN\033[0m\n"
+        f"     Umbral de Voz    : \033[1;37m{voice_thresh:.4f}\033[0m  \033[0;36m[V/v: +/- 0.0005]\033[0m\n"
+        f"     Cancelación Side : \033[1;37m{side_cancel:.2f}\033[0m  \033[0;36m[C/c: +/- 0.05]\033[0m\n"
+        f"     Prob. Silero VAD : [{bar(prob, 1.0)}] {prob:.2f} (Informativo)\n"
+        f"     Estado Vocal     : {gate_badge}\n\n"
+        "\033[1;33m [3] ENVOLVENTE Y DINÁMICA\033[0m\n"
+        f"     Piso / Pico AGC  : {floor:.4f} / {peak:.4f}\n"
+        f"     Nivel relativo   : [{bar(level, 1.0)}] {level:.2f}\n"
+        f"     Curva boca       : \033[1;37m{curve:.2f}\033[0m  \033[0;36m[S/s: +/- 0.05]\033[0m\n"
+        f"     Vibrato (4.2 Hz) : \033[1;37m{vibrato:.2f}\033[0m  \033[0;36m[M/m: +/- 0.02]\033[0m\n\n"
+        "\033[1;33m [4] MOVIMIENTO DE SERVOS\033[0m\n"
+        f"     Mandíbula (0-{max_mouth}°) : [{bar(mouth, max_mouth)}] \033[1;32m{mouth:02d}°\033[0m\n"
+        f"     Cejas Izq / Der  : {brow:03d}° / {brow:03d}°\n\n"
+        "\033[0;37m──────────────────────────────────────────────────────────────────────\033[0m\n"
+        "\033[1;37m Controles:\033[0m \033[0;32m[D/d]\033[0m Salida | \033[0;32m[V/v]\033[0m Umbral Voz | \033[0;32m[C/c]\033[0m Cancelación | \033[0;32m[S/s]\033[0m Curva | \033[0;32m[M/m]\033[0m Vibrato | \033[0;32m[R/r]\033[0m Reset | \033[0;31m[Q/q]\033[0m Salir \033[K\n"
+    )
+    sys.stdout.write(out)
+    sys.stdout.flush()
+
+
+def save_calibration_to_yaml(voice_thresh: float, side_cancel: float, curve: float, vibrato: float, yaml_path: str = "config/config.yaml") -> bool:
+    try:
+        with open(yaml_path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        content = re.sub(r"(voice_threshold:\s*)[0-9.]+", rf"\g<1>{voice_thresh:.4f}", content)
+        content = re.sub(r"(side_cancel:\s*)[0-9.]+", rf"\g<1>{side_cancel:.2f}", content)
+        content = re.sub(r"(mouth_curve:\s*)[0-9.]+", rf"\g<1>{curve:.2f}", content)
+        content = re.sub(r"(vibrato_depth:\s*)[0-9.]+", rf"\g<1>{vibrato:.2f}", content)
+
+        with open(yaml_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return True
+    except Exception as e:
+        print(f"[ERROR] No se pudo guardar config.yaml: {e}")
+        return False
+
+
+async def run_sing() -> None:
+    config = load_config("config/config.yaml")
+    sc = config.sing
+
+    missing = [b for b in ("parec", "pactl") if shutil.which(b) is None]
+    if missing:
+        print(f"[ERROR] Faltan herramientas: {', '.join(missing)}")
+        return
+
+    print("[INFO] Cargando modelo Silero VAD...")
+    from faster_whisper.vad import get_vad_model
+    vad = get_vad_model()
+
+    controller = SkullRobotController(config)
+    await controller.initialize()
+    is_mock = isinstance(controller.transport, MockTransport)
+    hw_status = "Modo Mock (sin hardware)" if is_mock else f"Conectado ({config.servos.serial_port})"
+
+    # Parámetros calibrables
+    current_voice_thresh = sc.voice_threshold
+    current_side_cancel = sc.side_cancel
+    current_curve = sc.mouth_curve
+    current_vibrato = sc.vibrato_depth
+
+    initial_voice = current_voice_thresh
+    initial_cancel = current_side_cancel
+    initial_curve = current_curve
+    initial_vibrato = current_vibrato
+
+    band_mid = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
+    band_side = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
+    envelope = VocalEnvelope(config.servos.mouth.max, sc.agc_window_s, current_curve, current_vibrato)
+    brows = EyebrowExpression(sc.eyebrow_base, sc.eyebrow_peak)
+    vad_buf = np.zeros(VAD_WINDOW, dtype=np.float32)
+
+    m_rng, l_rng, r_rng = config.servos.mouth, config.servos.eyebrow_left, config.servos.eyebrow_right
+    capture = SystemAudioCapture(sc.source, sc.latency_ms)
+
+    frame_count = 0
+    idle_sent = False
+
+    with RawTerminal() as term:
+        try:
+            async for frame in capture.frames():
+                key = term.get_key()
+                if key:
+                    if key in ("q", "Q", "\x03"):
+                        break
+                    elif key in ("d", "D", "\t"):
+                        capture.cycle_device()
+                    elif key == "V":
+                        current_voice_thresh = min(0.0300, round(current_voice_thresh + 0.0005, 4))
+                    elif key == "v":
+                        current_voice_thresh = max(0.0005, round(current_voice_thresh - 0.0005, 4))
+                    elif key == "C":
+                        current_side_cancel = min(1.50, round(current_side_cancel + 0.05, 2))
+                    elif key == "c":
+                        current_side_cancel = max(0.20, round(current_side_cancel - 0.05, 2))
+                    elif key == "S":
+                        current_curve = min(1.50, round(current_curve + 0.05, 2))
+                        envelope.curve = current_curve
+                    elif key == "s":
+                        current_curve = max(0.20, round(current_curve - 0.05, 2))
+                        envelope.curve = current_curve
+                    elif key == "M":
+                        current_vibrato = min(0.40, round(current_vibrato + 0.02, 2))
+                        envelope.vibrato_depth = current_vibrato
+                    elif key == "m":
+                        current_vibrato = max(0.00, round(current_vibrato - 0.02, 2))
+                        envelope.vibrato_depth = current_vibrato
+                    elif key in ("r", "R"):
+                        envelope.reset()
+
+                if frame is None:
+                    if not idle_sent:
+                        envelope.reset()
+                        await controller.to_neutral()
+                        idle_sent = True
+                    continue
+                idle_sent = False
+
+                mid, side = frame
+
+                # Pasa-banda 300-3000 Hz
+                mid_filt = band_mid.process(mid)
+                side_filt = band_side.process(side)
+
+                mid_rms = float(np.sqrt(np.mean(mid_filt ** 2)))
+                side_rms = float(np.sqrt(np.mean(side_filt ** 2)))
+
+                # Aislamiento vocal del centro
+                vocal_rms = max(0.0, mid_rms - (current_side_cancel * side_rms))
+
+                # Silero VAD sobre canal central (informativo)
+                vad_buf = np.concatenate((vad_buf[HOP:], mid))
+                prob = float(vad(vad_buf)[0])
+
+                # Discriminación: hay voz si el centro supera el umbral y no es sonido disperso
+                stereo_width = side_rms / (mid_rms + 1e-6)
+                voice_active = (vocal_rms >= current_voice_thresh) and (stereo_width < 0.85)
+
+                mouth, level = envelope.process(vocal_rms, voice_active)
+                brow = brows.update(mid_rms, level, voice_active)
+
+                await controller.transport.send(ServoCommand(
+                    mouth=int(np.clip(mouth, m_rng.min, m_rng.max)),
+                    eyebrow_left=int(np.clip(brow, l_rng.min, l_rng.max)),
+                    eyebrow_right=int(np.clip(brow, r_rng.min, r_rng.max)),
+                ))
+
+                frame_count += 1
+                if frame_count % 5 == 0:
+                    render_dashboard(
+                        source=capture.current_source or "@DEFAULT_SINK@.monitor",
+                        device_label=capture.current_label,
+                        hw_status=hw_status,
+                        mid_rms=mid_rms,
+                        side_rms=side_rms,
+                        vocal_rms=vocal_rms,
+                        prob=prob,
+                        voice_thresh=current_voice_thresh,
+                        side_cancel=current_side_cancel,
+                        active=voice_active,
+                        floor=envelope.floor or 0.0,
+                        peak=envelope.peak,
+                        level=level,
+                        curve=current_curve,
+                        vibrato=current_vibrato,
+                        mouth=mouth,
+                        max_mouth=m_rng.max,
+                        brow=brow,
+                    )
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+        finally:
+            await controller.shutdown()
+
+    print("\n[SUCCESS] Modo canto detenido. Servos en neutral.")
+
+    changed = (
+        (current_voice_thresh != initial_voice)
+        or (current_side_cancel != initial_cancel)
+        or (current_curve != initial_curve)
+        or (current_vibrato != initial_vibrato)
+    )
+    if changed:
+        print("\n[INFO] Parámetros calibrados en esta sesión:")
+        print(f"  - voice_threshold: {current_voice_thresh:.4f} (inicial: {initial_voice:.4f})")
+        print(f"  - side_cancel:     {current_side_cancel:.2f} (inicial: {initial_cancel:.2f})")
+        print(f"  - mouth_curve:     {current_curve:.2f} (inicial: {initial_curve:.2f})")
+        print(f"  - vibrato_depth:   {current_vibrato:.2f} (inicial: {initial_vibrato:.2f})")
+        try:
+            ans = input("\n¿Deseas guardar estos valores en config/config.yaml? [s/N]: ").strip().lower()
+            if ans in ("s", "si", "y", "yes"):
+                if save_calibration_to_yaml(current_voice_thresh, current_side_cancel, current_curve, current_vibrato):
+                    print("[SUCCESS] Guardado en config/config.yaml.")
+        except (EOFError, KeyboardInterrupt):
+            pass
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(run_sing())
+    except KeyboardInterrupt:
+        pass

@@ -9,6 +9,8 @@
 - Ningún módulo debe importar módulos hermanos directamente; la comunicación se realiza mediante colas (`asyncio.Queue`) o eventos (`asyncio.Event`), facilitando la migración futura a MQTT o sockets.
 - **Arquitectura TTS (Strategy Pattern)**: Los motores de voz deben implementar `BaseTTSAdapter` con carga perezosa (*lazy loading*). El contrato de datos es inmutable: entrada `SpeechSentence` y salida `AudioChunk` (PCM int16 mono). Prohibido inicializar motores inactivos en memoria.
 - **Memoria Conversacional**: Todo pipeline de diálogo continuo (`SpeechPipeline`, `run_voice_chat.py`) debe mantener una memoria a corto plazo en ventana corrediza (`conversation_history`, 10-12 mensajes) para preservar el hilo de la charla entre turnos, con soporte para reinicio explícito.
+- **Emociones Dinámicas por Frase**: Las expresiones faciales no son estáticas por turno. `SentenceBuffer` y `emotion_parser` deben detectar y propagar etiquetas de emoción en tiempo real por cada frase individual (`SpeechSentence.emotion`), permitiendo que el cráneo cambie de expresión facial a lo largo de una misma respuesta.
+- **Contraste Mecánico de Servos**: Los mapeos de ángulos en `EMOTION_EYEBROWS` deben mantener una deflexión contrastante (>= 35°-50° respecto a neutral 90°) para garantizar visibilidad clara de las emociones en el hardware físico.
 
 ## 2. Manejo de Puntos de Ejecución en Runtime
 - Toda dependencia de hardware o red (puertos seriales, URLs de LM Studio, dispositivos de audio) debe tener:
@@ -19,6 +21,9 @@
 
 ## 3. Concurrencia y Rendimiento
 - **Cero bloqueos en el Event Loop**: Operaciones de red, audio o serial deben ser asíncronas (`asyncio`) o ejecutarse en `run_in_executor`.
+- **Pipelining de Audio Concurrente**: En cualquier ejecutor o interfaz de voz (`run_speech_demo.py`, `run_voice_chat.py`), la reproducción de audio en bocina física DEBE ejecutarse en segundo plano (`asyncio.create_task`) mientras el pipeline continúa sintetizando la siguiente oración en paralelo. Prohibido reproducir de forma bloqueante sincrónica para evitar pausas de silencio entre frases.
+- **Bufferizado Anti-Fragmentación**: `SentenceBuffer` debe exigir un umbral mínimo de acumulación conversacional (`min_chars >= 25-30`) antes de emitir una frase por delimitadores de puntuación. Si una cláusula es menor a dicho umbral (e.g. "¡No!"), debe continuar buscando el siguiente delimitador para no romper la prosodia del TTS. El vaciado final se gestiona exclusivamente mediante `flush()`.
+- **Gobierno de Longitud Conversacional**: En interacciones de voz en tiempo real, el prompt del LLM debe exigir cierre de ideas en 1 a 2 oraciones breves (máximo 40-50 palabras) con punto final propio. `max_tokens` actúa como techo de seguridad (100-120), nunca como mecanismo de corte forzado.
 - **Telemetría de Latencia**: Todo el pipeline de habla debe registrar marcas de tiempo precisas para medir:
   - T0: Envío del prompt al LLM.
   - T1: Recepción del primer token de LM Studio.

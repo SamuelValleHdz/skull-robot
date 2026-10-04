@@ -98,9 +98,29 @@ class ServosConfig:
     serial_port: str = "/dev/ttyUSB0"
     baudrate: int = 115200
     timeout_neutral_ms: int = 2000
-    mouth: ServoRange = field(default_factory=lambda: ServoRange(min=0, max=60, neutral=0))
-    eyebrow_left: ServoRange = field(default_factory=lambda: ServoRange(min=0, max=180, neutral=90))
-    eyebrow_right: ServoRange = field(default_factory=lambda: ServoRange(min=0, max=180, neutral=90))
+    mqtt_broker: str = "localhost"
+    mqtt_port: int = 1883
+    mqtt_topic: str = "skull/servos"
+    mouth: ServoRange = field(default_factory=lambda: ServoRange(min=0, max=12, neutral=0))
+    eyebrow_left: ServoRange = field(default_factory=lambda: ServoRange(min=75, max=125, neutral=100))
+    eyebrow_right: ServoRange = field(default_factory=lambda: ServoRange(min=75, max=125, neutral=100))
+
+
+@dataclass
+class SingConfig:
+    source: Optional[str] = None          # None = monitor de la salida activa
+    latency_ms: int = 20
+    band_low_hz: float = 300.0
+    band_high_hz: float = 3000.0
+    voice_threshold: float = 0.0025
+    vad_threshold: float = 0.5
+    vad_hangover_ms: int = 150
+    agc_window_s: float = 2.0
+    mouth_curve: float = 0.7
+    side_cancel: float = 0.85
+    vibrato_depth: float = 0.15
+    eyebrow_base: int = 112
+    eyebrow_peak: int = 122
 
 
 @dataclass
@@ -112,6 +132,7 @@ class AppConfig:
     mic: MicConfig = field(default_factory=MicConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     servos: ServosConfig = field(default_factory=ServosConfig)
+    sing: SingConfig = field(default_factory=SingConfig)
 
 
 def load_config(config_path: Optional[str] = None) -> AppConfig:
@@ -136,6 +157,8 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
     mic_raw = raw.get("mic", {})
     audio_raw = raw.get("audio", {})
     servos_raw = raw.get("servos", {})
+    sing_raw = raw.get("sing", {}) or {}
+    band = sing_raw.get("band_hz", [300, 3000])
 
     mouth_raw = servos_raw.get("mouth", {})
     el_raw = servos_raw.get("eyebrow_left", {})
@@ -204,20 +227,38 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
             serial_port=servos_raw.get("serial_port", "/dev/ttyUSB0"),
             baudrate=int(servos_raw.get("baudrate", 115200)),
             timeout_neutral_ms=int(servos_raw.get("timeout_neutral_ms", 2000)),
+            mqtt_broker=str(servos_raw.get("mqtt_broker", "localhost")),
+            mqtt_port=int(servos_raw.get("mqtt_port", 1883)),
+            mqtt_topic=str(servos_raw.get("mqtt_topic", "skull/servos")),
             mouth=ServoRange(
                 min=mouth_raw.get("min", 0),
-                max=mouth_raw.get("max", 60),
+                max=mouth_raw.get("max", 12),
                 neutral=mouth_raw.get("neutral", 0),
             ),
             eyebrow_left=ServoRange(
-                min=el_raw.get("min", 0),
-                max=el_raw.get("max", 180),
-                neutral=el_raw.get("neutral", 90),
+                min=el_raw.get("min", 75),
+                max=el_raw.get("max", 125),
+                neutral=el_raw.get("neutral", 100),
             ),
             eyebrow_right=ServoRange(
-                min=er_raw.get("min", 0),
-                max=er_raw.get("max", 180),
-                neutral=er_raw.get("neutral", 90),
+                min=er_raw.get("min", 75),
+                max=er_raw.get("max", 125),
+                neutral=er_raw.get("neutral", 100),
             ),
+        ),
+        sing=SingConfig(
+            source=sing_raw.get("source"),
+            latency_ms=int(sing_raw.get("latency_ms", 20)),
+            band_low_hz=float(band[0]),
+            band_high_hz=float(band[1]),
+            voice_threshold=float(sing_raw.get("voice_threshold", 0.0025)),
+            vad_threshold=float(sing_raw.get("vad_threshold", 0.5)),
+            vad_hangover_ms=int(sing_raw.get("vad_hangover_ms", 150)),
+            agc_window_s=float(sing_raw.get("agc_window_s", 2.0)),
+            mouth_curve=float(sing_raw.get("mouth_curve", 0.7)),
+            side_cancel=float(sing_raw.get("side_cancel", 0.85)),
+            vibrato_depth=float(sing_raw.get("vibrato_depth", 0.15)),
+            eyebrow_base=int(sing_raw.get("eyebrow_base", 112)),
+            eyebrow_peak=int(sing_raw.get("eyebrow_peak", 122)),
         ),
     )
