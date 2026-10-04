@@ -50,14 +50,39 @@ def main() -> None:
         print(f"[ERROR] No se pudo abrir el puerto {port}: {e}")
         sys.exit(1)
 
+    def send_cmd(data: bytes) -> bool:
+        nonlocal ser, port
+        try:
+            ser.write(data)
+            return True
+        except (serial.SerialException, OSError) as err:
+            print(f"\n[WARNING] Error de conexión USB ({err}). Intentando reconectar...")
+            try:
+                ser.close()
+            except Exception:
+                pass
+            time.sleep(1.5)
+            new_port = detect_serial_port(pref_port)
+            if new_port:
+                try:
+                    ser = serial.Serial(new_port, baudrate=baud, timeout=1.0)
+                    ser.reset_input_buffer()
+                    port = new_port
+                    print(f"[SUCCESS] Reconectado exitosamente en {new_port}.")
+                    ser.write(data)
+                    return True
+                except Exception as re_err:
+                    print(f"[ERROR] No se pudo reabrir el puerto: {re_err}")
+            return False
+
     try:
         while True:
             print("\n" + "=" * 45)
             print("       BANCO DE PRUEBAS - SKULL SERVOS       ")
             print("=" * 45)
             print("1. Probar Expresiones ([feliz], [triste], etc.)")
-            print("2. Test de Boca (M: 0 a 60°)")
-            print("3. Test de Cejas (CI / CD: 0 a 180°)")
+            print("2. Test de Boca (M: 0 a 12°)")
+            print("3. Test de Cejas (CI / CD: 75 a 125°, neutral 100°)")
             print("4. Enviar angulos directos manuales (M,CI,CD)")
             print("5. Detonar Autodiagnostico de hardware (TEST)")
             print("6. Mandar a NEUTRAL")
@@ -68,7 +93,7 @@ def main() -> None:
 
             if op == "0":
                 print("[INFO] Regresando a neutral y saliendo...")
-                ser.write(b"EXPR:neutral\n")
+                send_cmd(b"EXPR:neutral\n")
                 time.sleep(0.3)
                 break
 
@@ -76,51 +101,58 @@ def main() -> None:
                 print("\nExpresiones disponibles: [neutral], [feliz], [triste], [enojado], [sorprendido]")
                 exp = input("Escribe el nombre de la expresion: ").strip().lower()
                 cmd = f"EXPR:{exp}\n"
-                ser.write(cmd.encode("utf-8"))
+                send_cmd(cmd.encode("utf-8"))
                 time.sleep(0.1)
 
             elif op == "2":
-                deg = input("Ingresa apertura de boca (0 a 60°): ").strip()
+                deg = input("Ingresa apertura de boca (0 a 12°): ").strip()
                 try:
-                    val = max(0, min(60, int(deg)))
-                    ser.write(f"M:{val}\n".encode("utf-8"))
+                    val = max(0, min(25, int(deg)))
+                    print(f"[INFO] Enviando M:{val} (límite configurado: 12°)")
+                    send_cmd(f"M:{val}\n".encode("utf-8"))
                 except ValueError:
                     print("[WARNING] Ingresa un numero entero valido.")
 
             elif op == "3":
-                ci = input("Angulo Ceja Izquierda (0 a 180°): ").strip()
-                cd = input("Angulo Ceja Derecha (0 a 180°): ").strip()
+                ci = input("Angulo Ceja Izquierda (75 a 125°): ").strip()
+                cd = input("Angulo Ceja Derecha (75 a 125°): ").strip()
                 try:
-                    val_ci = max(0, min(180, int(ci)))
-                    val_cd = max(0, min(180, int(cd)))
-                    ser.write(f"CI:{val_ci},CD:{val_cd}\n".encode("utf-8"))
+                    val_ci = max(75, min(125, int(ci)))
+                    val_cd = max(75, min(125, int(cd)))
+                    send_cmd(f"CI:{val_ci},CD:{val_cd}\n".encode("utf-8"))
                 except ValueError:
                     print("[WARNING] Ingresa valores numericos validos.")
 
             elif op == "4":
                 raw = input("Escribe linea de comando (ej. M:30,CI:120,CD:70): ").strip()
-                ser.write(f"{raw}\n".encode("utf-8"))
+                send_cmd(f"{raw}\n".encode("utf-8"))
 
             elif op == "5":
                 print("[INFO] Enviando comando de autodiagnostico...")
-                ser.write(b"TEST\n")
+                send_cmd(b"TEST\n")
 
             elif op == "6":
-                ser.write(b"EXPR:neutral\n")
+                send_cmd(b"EXPR:neutral\n")
 
             # Leer respuestas del ESP32 si las hay
             time.sleep(0.1)
-            while ser.in_waiting > 0:
-                line = ser.readline().decode("utf-8", errors="replace").strip()
-                if line:
-                    print(f"  [ESP32] -> {line}")
+            try:
+                while ser.is_open and ser.in_waiting > 0:
+                    line = ser.readline().decode("utf-8", errors="replace").strip()
+                    if line:
+                        print(f"  [ESP32] -> {line}")
+            except Exception:
+                pass
 
     except KeyboardInterrupt:
         print("\n[INFO] Interrupcion detectada. Regresando a neutral...")
-        ser.write(b"EXPR:neutral\n")
+        send_cmd(b"EXPR:neutral\n")
         time.sleep(0.2)
     finally:
-        ser.close()
+        try:
+            ser.close()
+        except Exception:
+            pass
         print("[SUCCESS] Puerto cerrado limpiamente.")
 
 

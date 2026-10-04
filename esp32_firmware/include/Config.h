@@ -23,12 +23,12 @@ constexpr int SERVO_MAX_PULSE_US = 2500;
 
 // Límites mecánicos (grados) para evitar forzar engranes
 constexpr float MOUTH_MIN_ANGLE     = 0.0f;
-constexpr float MOUTH_MAX_ANGLE     = 60.0f;
+constexpr float MOUTH_MAX_ANGLE     = 12.0f;
 constexpr float MOUTH_NEUTRAL_ANGLE = 0.0f;
 
-constexpr float EYEBROW_MIN_ANGLE     = 0.0f;
-constexpr float EYEBROW_MAX_ANGLE     = 180.0f;
-constexpr float EYEBROW_NEUTRAL_ANGLE = 90.0f;
+constexpr float EYEBROW_MIN_ANGLE     = 75.0f;
+constexpr float EYEBROW_MAX_ANGLE     = 125.0f;
+constexpr float EYEBROW_NEUTRAL_ANGLE = 100.0f;
 
 constexpr float NECK_MIN_ANGLE     = 0.0f;
 constexpr float NECK_MAX_ANGLE     = 180.0f;
@@ -36,7 +36,7 @@ constexpr float NECK_NEUTRAL_ANGLE = 90.0f;
 
 // Inversión lógica de cuernos (cambia a true si el movimiento quedó al revés)
 constexpr bool MOUTH_INVERTED         = false;
-constexpr bool EYEBROW_LEFT_INVERTED  = false;
+constexpr bool EYEBROW_LEFT_INVERTED  = false;  // Ceja izquierda invertida por orientación mecánica
 constexpr bool EYEBROW_RIGHT_INVERTED = true;  // Ceja derecha espejada mecánicamente
 constexpr bool NECK_INVERTED          = false;
 
@@ -62,10 +62,10 @@ struct FacialExpression {
 };
 
 const FacialExpression PRESET_EXPRESSIONS[] = {
-    {"neutral",     0.0f,  90.0f,  90.0f},
-    {"feliz",       0.0f,  65.0f, 115.0f},
-    {"triste",      0.0f, 120.0f,  60.0f},
-    {"enojado",     0.0f,  60.0f, 120.0f},
-    {"sorprendido", 40.0f,  40.0f, 140.0f}
+    {"neutral",      0.0f, 100.0f, 100.0f},
+    {"feliz",        4.0f, 112.0f, 112.0f},
+    {"triste",       0.0f,  85.0f,  85.0f},
+    {"enojado",      0.0f,  77.0f,  77.0f},
+    {"sorprendido", 12.0f, 123.0f, 123.0f}
 };
 constexpr size_t NUM_EXPRESSIONS = sizeof(PRESET_EXPRESSIONS) / sizeof(PRESET_EXPRESSIONS[0]);
