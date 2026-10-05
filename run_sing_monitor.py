@@ -28,6 +28,7 @@ from scipy.signal import butter, sosfilt, sosfilt_zi
 
 from src.common.config import load_config
 from src.common.types import ServoCommand
+from src.controller.lyrics_sync import LyricsState, LyricsSync
 from src.controller.skull_controller import SkullRobotController
 from src.controller.transport import MockTransport
 
@@ -314,11 +315,14 @@ def bar(val: float, max_val: float, width: int = 14) -> str:
 def render_dashboard(
     source: str,
     device_label: str,
+    track_info: str,
+    lyric_line: str,
     hw_status: str,
     mid_rms: float,
     side_rms: float,
     vocal_rms: float,
     prob: float,
+    vad_thresh: float,
     voice_thresh: float,
     side_cancel: float,
     active: bool,
@@ -331,7 +335,7 @@ def render_dashboard(
     max_mouth: int,
     brow: int,
 ) -> None:
-    gate_badge = "\033[1;32m[  VOZ AL CENTRO  ]\033[0m" if active else "\033[1;33m[ INSTRUMENTAL / LADOS ]\033[0m"
+    gate_badge = "\033[1;32m[  VOZ DETECTADA  ]\033[0m" if active else "\033[1;33m[ INSTRUMENTAL / SILENCIO ]\033[0m"
 
     out = (
         "\033[H"
@@ -339,16 +343,17 @@ def render_dashboard(
         "\033[1;36m║     SKULL ROBOT — MODO CANTO v3 (MID/SIDE & MICRO-MODULACIÓN)        ║\033[0m\n"
         "\033[1;36m╚══════════════════════════════════════════════════════════════════════╝\033[0m\n"
         f" Salida activa  : \033[1;36m{device_label[:46]:<46}\033[0m \033[0;33m[D: Cambiar]\033[0m\n"
-        f" Monitor        : {source[:48]:<48}\n"
+        f" Pista / Modo   : \033[1;35m{track_info[:46]:<46}\033[0m\n"
+        f" Letra karaoke  : \033[1;32m{lyric_line[:46]:<46}\033[0m\n"
         f" Hardware ESP32 : {hw_status:<48}\n\n"
         "\033[1;33m [1] EXTRACCIÓN ESTÉREO (MID/SIDE)\033[0m\n"
         f"     Centro (Mid)     : [{bar(mid_rms, 0.05)}] {mid_rms:.4f}  (Voz + Centro)\n"
         f"     Lados (Side)     : [{bar(side_rms, 0.05)}] {side_rms:.4f}  (Guitarras/Synths)\n"
         f"     Voz aislada      : [{bar(vocal_rms, 0.05)}] \033[1;32m{vocal_rms:.4f}\033[0m  (Mid - Lados)\n\n"
-        "\033[1;33m [2] DETECCIÓN Y DISCRIMINACIÓN\033[0m\n"
+        "\033[1;33m [2] DETECCIÓN Y DISCRIMINACIÓN (ANTI-INSTRUMENTOS)\033[0m\n"
         f"     Umbral de Voz    : \033[1;37m{voice_thresh:.4f}\033[0m  \033[0;36m[V/v: +/- 0.0005]\033[0m\n"
+        f"     Prob. Silero VAD : [{bar(prob, 1.0)}] {prob:.2f}  (Umbral: {vad_thresh:.2f}) \033[0;36m[A/a: +/- 0.05]\033[0m\n"
         f"     Cancelación Side : \033[1;37m{side_cancel:.2f}\033[0m  \033[0;36m[C/c: +/- 0.05]\033[0m\n"
-        f"     Prob. Silero VAD : [{bar(prob, 1.0)}] {prob:.2f} (Informativo)\n"
         f"     Estado Vocal     : {gate_badge}\n\n"
         "\033[1;33m [3] ENVOLVENTE Y DINÁMICA\033[0m\n"
         f"     Piso / Pico AGC  : {floor:.4f} / {peak:.4f}\n"
@@ -359,13 +364,20 @@ def render_dashboard(
         f"     Mandíbula (0-{max_mouth}°) : [{bar(mouth, max_mouth)}] \033[1;32m{mouth:02d}°\033[0m\n"
         f"     Cejas Izq / Der  : {brow:03d}° / {brow:03d}°\n\n"
         "\033[0;37m──────────────────────────────────────────────────────────────────────\033[0m\n"
-        "\033[1;37m Controles:\033[0m \033[0;32m[D/d]\033[0m Salida | \033[0;32m[V/v]\033[0m Umbral Voz | \033[0;32m[C/c]\033[0m Cancelación | \033[0;32m[S/s]\033[0m Curva | \033[0;32m[M/m]\033[0m Vibrato | \033[0;32m[R/r]\033[0m Reset | \033[0;31m[Q/q]\033[0m Salir \033[K\n"
+        "\033[1;37m Controles:\033[0m \033[0;32m[D/d]\033[0m Salida | \033[0;32m[V/v]\033[0m Umbral Voz | \033[0;32m[A/a]\033[0m VAD | \033[0;32m[C/c]\033[0m Cancelación | \033[0;32m[S/s]\033[0m Curva | \033[0;32m[M/m]\033[0m Vibrato | \033[0;32m[R/r]\033[0m Reset | \033[0;31m[Q/q]\033[0m Salir \033[K\n"
     )
     sys.stdout.write(out)
     sys.stdout.flush()
 
 
-def save_calibration_to_yaml(voice_thresh: float, side_cancel: float, curve: float, vibrato: float, yaml_path: str = "config/config.yaml") -> bool:
+def save_calibration_to_yaml(
+    voice_thresh: float,
+    side_cancel: float,
+    curve: float,
+    vibrato: float,
+    vad_threshold: float,
+    yaml_path: str = "config/config.yaml",
+) -> bool:
     try:
         with open(yaml_path, "r", encoding="utf-8") as f:
             content = f.read()
@@ -374,6 +386,7 @@ def save_calibration_to_yaml(voice_thresh: float, side_cancel: float, curve: flo
         content = re.sub(r"(side_cancel:\s*)[0-9.]+", rf"\g<1>{side_cancel:.2f}", content)
         content = re.sub(r"(mouth_curve:\s*)[0-9.]+", rf"\g<1>{curve:.2f}", content)
         content = re.sub(r"(vibrato_depth:\s*)[0-9.]+", rf"\g<1>{vibrato:.2f}", content)
+        content = re.sub(r"(vad_threshold:\s*)[0-9.]+", rf"\g<1>{vad_threshold:.2f}", content)
 
         with open(yaml_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -406,11 +419,17 @@ async def run_sing() -> None:
     current_side_cancel = sc.side_cancel
     current_curve = sc.mouth_curve
     current_vibrato = sc.vibrato_depth
+    current_vad_thresh = sc.vad_threshold
 
     initial_voice = current_voice_thresh
     initial_cancel = current_side_cancel
     initial_curve = current_curve
     initial_vibrato = current_vibrato
+    initial_vad = current_vad_thresh
+
+    max_hangover_frames = max(1, int((sc.vad_hangover_ms / 1000.0) / FRAME_S))
+    hangover_frames = 0
+    prev_vocal_rms = 0.0
 
     band_mid = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
     band_side = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
@@ -420,6 +439,8 @@ async def run_sing() -> None:
 
     m_rng, l_rng, r_rng = config.servos.mouth, config.servos.eyebrow_left, config.servos.eyebrow_right
     capture = SystemAudioCapture(sc.source, sc.latency_ms)
+    lyrics_sync = LyricsSync()
+    lyrics_state = LyricsState()
 
     frame_count = 0
     idle_sent = False
@@ -437,6 +458,10 @@ async def run_sing() -> None:
                         current_voice_thresh = min(0.0300, round(current_voice_thresh + 0.0005, 4))
                     elif key == "v":
                         current_voice_thresh = max(0.0005, round(current_voice_thresh - 0.0005, 4))
+                    elif key == "A":
+                        current_vad_thresh = min(0.95, round(current_vad_thresh + 0.05, 2))
+                    elif key == "a":
+                        current_vad_thresh = max(0.10, round(current_vad_thresh - 0.05, 2))
                     elif key == "C":
                         current_side_cancel = min(1.50, round(current_side_cancel + 0.05, 2))
                     elif key == "c":
@@ -473,16 +498,47 @@ async def run_sing() -> None:
                 mid_rms = float(np.sqrt(np.mean(mid_filt ** 2)))
                 side_rms = float(np.sqrt(np.mean(side_filt ** 2)))
 
+                # Consultar sincronía de letras vía MPRIS cada 8 cuadros (~160 ms)
+                if frame_count % 8 == 0:
+                    lyrics_state = await lyrics_sync.poll()
+
                 # Aislamiento vocal del centro
                 vocal_rms = max(0.0, mid_rms - (current_side_cancel * side_rms))
 
-                # Silero VAD sobre canal central (informativo)
+                # 1. Silero VAD sobre canal central (bloquea piano, guitarras y flautas)
                 vad_buf = np.concatenate((vad_buf[HOP:], mid))
                 prob = float(vad(vad_buf)[0])
 
-                # Discriminación: hay voz si el centro supera el umbral y no es sonido disperso
+                # 2. Ancho estéreo (rechaza instrumentos abiertos a los lados)
                 stereo_width = side_rms / (mid_rms + 1e-6)
-                voice_active = (vocal_rms >= current_voice_thresh) and (stereo_width < 0.85)
+
+                # 3. Detector de transientes percusivos (caza-tambores y martillazo de piano)
+                is_percussive = (vocal_rms > 0.015) and (vocal_rms > prev_vocal_rms * 2.8) and (prob < 0.65)
+                prev_vocal_rms = vocal_rms
+
+                # 4. Decisión vocal: si hay letra sincronizada (LRC), manda el candado karaoke
+                if lyrics_state.has_lyrics:
+                    if not lyrics_state.is_vocal_section:
+                        # CANDADO KARAOKE: Silencio instrumental 100% garantizado
+                        is_vocal = False
+                        hangover_frames = 0
+                        voice_active = False
+                    else:
+                        # Sección con letra: modula con el audio real
+                        voice_active = (vocal_rms >= current_voice_thresh * 0.5) and not is_percussive
+                else:
+                    # Modo Fallback Analítico en Vivo (DSP + VAD + anti-percusión)
+                    is_vocal = (
+                        (prob >= current_vad_thresh)
+                        and (vocal_rms >= current_voice_thresh)
+                        and (stereo_width < 0.85)
+                        and not is_percussive
+                    )
+                    if is_vocal:
+                        hangover_frames = max_hangover_frames
+                    else:
+                        hangover_frames = max(0, hangover_frames - 1)
+                    voice_active = (hangover_frames > 0) and (vocal_rms >= current_voice_thresh * 0.4)
 
                 mouth, level = envelope.process(vocal_rms, voice_active)
                 brow = brows.update(mid_rms, level, voice_active)
@@ -495,14 +551,27 @@ async def run_sing() -> None:
 
                 frame_count += 1
                 if frame_count % 5 == 0:
+                    if lyrics_state.has_lyrics:
+                        track_info = f"[LRC] {lyrics_state.artist} - {lyrics_state.title}"
+                        lyric_line = f"\"{lyrics_state.current_line}\"" if lyrics_state.current_line else "(Instrumental)"
+                    elif lyrics_state.player_active:
+                        track_info = f"[DSP] {lyrics_state.artist} - {lyrics_state.title} (sin LRC)"
+                        lyric_line = "(Detección analítica DSP)"
+                    else:
+                        track_info = "[DSP] Sin reproductor detectado"
+                        lyric_line = "(Detección analítica DSP)"
+
                     render_dashboard(
                         source=capture.current_source or "@DEFAULT_SINK@.monitor",
                         device_label=capture.current_label,
+                        track_info=track_info,
+                        lyric_line=lyric_line,
                         hw_status=hw_status,
                         mid_rms=mid_rms,
                         side_rms=side_rms,
                         vocal_rms=vocal_rms,
                         prob=prob,
+                        vad_thresh=current_vad_thresh,
                         voice_thresh=current_voice_thresh,
                         side_cancel=current_side_cancel,
                         active=voice_active,
@@ -527,17 +596,19 @@ async def run_sing() -> None:
         or (current_side_cancel != initial_cancel)
         or (current_curve != initial_curve)
         or (current_vibrato != initial_vibrato)
+        or (current_vad_thresh != initial_vad)
     )
     if changed:
         print("\n[INFO] Parámetros calibrados en esta sesión:")
         print(f"  - voice_threshold: {current_voice_thresh:.4f} (inicial: {initial_voice:.4f})")
+        print(f"  - vad_threshold:   {current_vad_thresh:.2f} (inicial: {initial_vad:.2f})")
         print(f"  - side_cancel:     {current_side_cancel:.2f} (inicial: {initial_cancel:.2f})")
         print(f"  - mouth_curve:     {current_curve:.2f} (inicial: {initial_curve:.2f})")
         print(f"  - vibrato_depth:   {current_vibrato:.2f} (inicial: {initial_vibrato:.2f})")
         try:
             ans = input("\n¿Deseas guardar estos valores en config/config.yaml? [s/N]: ").strip().lower()
             if ans in ("s", "si", "y", "yes"):
-                if save_calibration_to_yaml(current_voice_thresh, current_side_cancel, current_curve, current_vibrato):
+                if save_calibration_to_yaml(current_voice_thresh, current_side_cancel, current_curve, current_vibrato, current_vad_thresh):
                     print("[SUCCESS] Guardado en config/config.yaml.")
         except (EOFError, KeyboardInterrupt):
             pass

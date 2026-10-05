@@ -25,6 +25,16 @@ class BaseTransport(abc.ABC):
         pass
 
     @abc.abstractmethod
+    async def send_sequence(self, eyebrow_left: int, eyebrow_right: int, mouth_trajectory: list[int]) -> bool:
+        """Transmite una secuencia completa de animación precalculada (Timeline buffering)."""
+        pass
+
+    @abc.abstractmethod
+    async def send_raw(self, line: str) -> bool:
+        """Transmite una línea de texto arbitraria terminada en comando crudo."""
+        pass
+
+    @abc.abstractmethod
     async def close(self) -> None:
         """Cierra el transporte de forma ordenada y retorna a neutral."""
         pass
@@ -43,6 +53,7 @@ class MockTransport(BaseTransport):
         self.logger = logger or setup_logger("controller.mock")
         self._connected = False
         self.last_command: Optional[ServoCommand] = None
+        self.last_sequence: Optional[tuple[int, int, list[int]]] = None
 
     async def connect(self) -> bool:
         self._connected = True
@@ -55,6 +66,19 @@ class MockTransport(BaseTransport):
         self.last_command = command
         self.logger.debug(f"[MOCK-SERVO] {command.to_serial_line().strip()}")
         return True
+
+    async def send_raw(self, line: str) -> bool:
+        if not self._connected:
+            return False
+        self.logger.debug(f"[MOCK-RAW] {line.strip()}")
+        return True
+
+    async def send_sequence(self, eyebrow_left: int, eyebrow_right: int, mouth_trajectory: list[int]) -> bool:
+        if not self._connected:
+            return False
+        self.last_sequence = (eyebrow_left, eyebrow_right, mouth_trajectory)
+        payload = f"SEQ:CI={eyebrow_left},CD={eyebrow_right}|" + ",".join(str(m) for m in mouth_trajectory)
+        return await self.send_raw(payload)
 
     async def close(self) -> None:
         self._connected = False
@@ -166,13 +190,13 @@ class SerialTransport(BaseTransport):
         self.logger.info("[INFO] Intentando reestablecer conexión con el ESP32...")
         return await self.connect()
 
-    async def send(self, command: ServoCommand) -> bool:
+    async def send_raw(self, line: str) -> bool:
         if not self._connected or not self._ser or not self._ser.is_open:
             reconnected = await self._try_reconnect()
             if not reconnected:
                 return False
 
-        payload = command.to_serial_line().encode("utf-8")
+        payload = f"{line.strip()}\n".encode("utf-8")
         loop = asyncio.get_running_loop()
 
         def _write():
@@ -181,14 +205,17 @@ class SerialTransport(BaseTransport):
                 return True
             except Exception as e:
                 self.logger.warning(f"[WARNING] Error enviando trama serial al ESP32: {e}")
-                try:
-                    self._ser.close()
-                except Exception:
-                    pass
                 self._connected = False
                 return False
 
         return await loop.run_in_executor(None, _write)
+
+    async def send(self, command: ServoCommand) -> bool:
+        return await self.send_raw(command.to_serial_line())
+
+    async def send_sequence(self, eyebrow_left: int, eyebrow_right: int, mouth_trajectory: list[int]) -> bool:
+        payload = f"SEQ:CI={eyebrow_left},CD={eyebrow_right}|" + ",".join(str(m) for m in mouth_trajectory)
+        return await self.send_raw(payload)
 
     async def close(self) -> None:
         if self._reader_task and not self._reader_task.done():
@@ -259,6 +286,7 @@ class MqttTransport(BaseTransport):
                         self.logger.info(
                             f"[SUCCESS] Conectado exitosamente al broker MQTT ({self.broker_host}:{self.broker_port})."
                         )
+                        c.subscribe("skull/status")
                     else:
                         self.logger.warning(f"[WARNING] Fallo de conexión MQTT con código: {rc}")
 
@@ -266,8 +294,13 @@ class MqttTransport(BaseTransport):
                     self.logger.warning("[WARNING] Desconectado del broker MQTT.")
                     self._connected = False
 
+                def on_message(c, userdata, msg):
+                    status_payload = msg.payload.decode("utf-8", errors="replace")
+                    self.logger.debug(f"[ESP32 Heartbeat] Estado: {status_payload}")
+
                 client.on_connect = on_connect
                 client.on_disconnect = on_disconnect
+                client.on_message = on_message
                 client.connect(self.broker_host, self.broker_port, keepalive=60)
                 client.loop_start()
                 return client
@@ -286,22 +319,25 @@ class MqttTransport(BaseTransport):
         self._connected = False
         return False
 
-    async def send(self, command: ServoCommand) -> bool:
+    async def send_raw(self, line: str) -> bool:
         if not self._connected or not self._client:
             return False
 
-        payload = command.to_serial_line().strip()
-        loop = asyncio.get_running_loop()
+        payload = line.strip()
+        try:
+            info = self._client.publish(self.topic, payload, qos=0)
+            return info.rc == 0
+        except Exception as e:
+            self.logger.warning(f"[WARNING] Error publicando mensaje MQTT: {e}")
+            return False
 
-        def _pub():
-            try:
-                self._client.publish(self.topic, payload, qos=0)
-                return True
-            except Exception as e:
-                self.logger.warning(f"[WARNING] Error publicando mensaje MQTT: {e}")
-                return False
+    async def send(self, command: ServoCommand) -> bool:
+        return await self.send_raw(command.to_serial_line())
 
-        return await loop.run_in_executor(None, _pub)
+    async def send_sequence(self, eyebrow_left: int, eyebrow_right: int, mouth_trajectory: list[int]) -> bool:
+        payload = f"SEQ:CI={eyebrow_left},CD={eyebrow_right}|" + ",".join(str(m) for m in mouth_trajectory)
+        return await self.send_raw(payload)
+
 
     async def close(self) -> None:
         if self._client and self._connected:

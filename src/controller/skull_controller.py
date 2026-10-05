@@ -32,10 +32,53 @@ class SkullRobotController:
                 logger=self.logger,
             )
         else:
+            # "auto" o "mock": se inicializa con MockTransport seguro hasta resolver en initialize()
             self.transport = MockTransport(logger=self.logger)
 
     async def initialize(self) -> bool:
-        """Inicializa el transporte con fallback seguro a Mock si el hardware no responde."""
+        """Inicializa el transporte con autodetección (Serial -> MQTT -> Mock) o manual."""
+        t_type = self.config.servos.transport.lower().strip()
+
+        if t_type == "auto":
+            # 1. Prioridad: Cable USB directo (baja latencia y confiabilidad)
+            serial_t = SerialTransport(self.config.servos, logger=self.logger)
+            port = serial_t._resolve_port()
+            if port and await serial_t.connect():
+                self.transport = serial_t
+                self.logger.info(f"[SUCCESS] Modo AUTO: ESP32 conectado por cable Serial en {port}.")
+                await self.to_neutral()
+                return True
+
+            if not port:
+                self.logger.info("[INFO] Modo AUTO: No se detectó cable USB. Buscando conexión Wi-Fi/MQTT...")
+            else:
+                self.logger.warning(f"[WARNING] Modo AUTO: No se pudo abrir {port}. Intentando fallback MQTT...")
+
+            # 2. Inalámbrico: Broker MQTT
+            mqtt_t = MqttTransport(
+                broker_host=self.config.servos.mqtt_broker,
+                broker_port=self.config.servos.mqtt_port,
+                topic=self.config.servos.mqtt_topic,
+                logger=self.logger,
+            )
+            if await mqtt_t.connect():
+                self.transport = mqtt_t
+                self.logger.info(
+                    f"[SUCCESS] Modo AUTO: ESP32 conectado vía MQTT ({self.config.servos.mqtt_broker}:{self.config.servos.mqtt_port})."
+                )
+                await self.to_neutral()
+                return True
+
+            # 3. Fallback final virtual
+            self.logger.warning(
+                "[WARNING] Modo AUTO: Sin conexión física (Serial ni MQTT). Usando MockTransport virtual."
+            )
+            self.transport = MockTransport(logger=self.logger)
+            await self.transport.connect()
+            await self.to_neutral()
+            return True
+
+        # Modo manual explícito ("serial", "mqtt" o "mock")
         ok = await self.transport.connect()
         if not ok and (isinstance(self.transport, SerialTransport) or isinstance(self.transport, MqttTransport)):
             self.logger.warning(
@@ -64,8 +107,8 @@ class SkullRobotController:
         output_device_id: Optional[int] = None,
     ) -> None:
         """
-        Reproduce el bloque de audio en el dispositivo físico y en paralelo
-        transmite los comandos de lip-sync y expresión al ESP32 cada 40 ms.
+        Reproduce el bloque de audio en el dispositivo físico y transmite
+        la coreografía de lip-sync completa en un solo paquete (Timeline buffering).
         """
         if not chunk or not chunk.pcm_data:
             return
@@ -81,15 +124,9 @@ class SkullRobotController:
 
         loop = asyncio.get_running_loop()
 
-        # Iniciar reproducción física en hilo de sounddevice
-        sd.play(float_audio, sample_rate, device=output_device_id)
-
-        # Compensación de retardo de bocinas Bluetooth
-        if self.config.audio.bt_delay_ms > 0:
-            await asyncio.sleep(self.config.audio.bt_delay_ms / 1000.0)
-
-        # Transmisión síncrona de tramas cada 40 ms
+        # 1. Precalcular la trayectoria de la mandíbula para toda la frase
         total_bytes = len(chunk.pcm_data)
+        trajectory: list[int] = []
         min_mouth = self.config.servos.mouth.max
         max_mouth = self.config.servos.mouth.min
         last_cmd = None
@@ -97,26 +134,42 @@ class SkullRobotController:
         for offset in range(0, total_bytes, bytes_per_window):
             window = chunk.pcm_data[offset : offset + bytes_per_window]
             cmd = self.lipsync.map_command(window, chunk.emotion)
+            trajectory.append(int(cmd.mouth))
             min_mouth = min(min_mouth, cmd.mouth)
             max_mouth = max(max_mouth, cmd.mouth)
             last_cmd = cmd
-            await self.transport.send(cmd)
-            await asyncio.sleep(0.040)
 
-        # Esperar a que sounddevice termine la reproducción de audio
+        ci = last_cmd.eyebrow_left if last_cmd else self.config.servos.eyebrow_left.neutral
+        cd = last_cmd.eyebrow_right if last_cmd else self.config.servos.eyebrow_right.neutral
+
+        # 2. Transmitir la coreografía completa al ESP32 (UN SOLO paquete de red)
+        await self.transport.send_sequence(ci, cd, trajectory)
+
+        # 3. Iniciar reproducción física de audio en sounddevice
+        sd.play(float_audio, sample_rate, device=output_device_id)
+
+        # 4. Compensación opcional para bocinas Bluetooth
+        if self.config.audio.bt_delay_ms > 0:
+            await asyncio.sleep(self.config.audio.bt_delay_ms / 1000.0)
+
+        # 5. Esperar de forma asíncrona a que termine la reproducción del audio
+        duration_s = len(float_audio) / float(sample_rate)
+        remaining_sleep = max(0.0, duration_s - (self.config.audio.bt_delay_ms / 1000.0))
+        await asyncio.sleep(remaining_sleep)
         await loop.run_in_executor(None, sd.wait)
 
-        # Regresar a posición de reposo
+        # 6. Regresar a posición de reposo
         await self.to_neutral()
 
         if last_cmd is not None:
             self.logger.info(
-                f"[TELEMETRY] Frase #{chunk.sentence_index} | "
+                f"[TELEMETRY] Frase #{chunk.sentence_index} | Timeline: {len(trajectory)} frames ({duration_s:.2f}s) | "
                 f"Boca rango: [{min_mouth}° - {max_mouth}°] (máx config: {self.config.servos.mouth.max}°) | "
-                f"Cejas: CI={last_cmd.eyebrow_left}°, CD={last_cmd.eyebrow_right}° | Emoción: [{chunk.emotion.value.upper()}]"
+                f"Cejas: CI={ci}°, CD={cd}° | Emoción: [{chunk.emotion.value.upper()}]"
             )
 
     async def shutdown(self) -> None:
         """Cierra el transporte y apaga la conexión con el hardware."""
         await self.to_neutral()
-        await self.transport.close()
+        if self.transport:
+            await self.transport.close()

@@ -94,7 +94,7 @@ class ServoRange:
 
 @dataclass
 class ServosConfig:
-    transport: str = "mock"
+    transport: str = "auto"
     serial_port: str = "/dev/ttyUSB0"
     baudrate: int = 115200
     timeout_neutral_ms: int = 2000
@@ -223,7 +223,7 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
             bt_delay_ms=int(audio_raw.get("bt_delay_ms", 150)),
         ),
         servos=ServosConfig(
-            transport=servos_raw.get("transport", "mock"),
+            transport=servos_raw.get("transport", "auto"),
             serial_port=servos_raw.get("serial_port", "/dev/ttyUSB0"),
             baudrate=int(servos_raw.get("baudrate", 115200)),
             timeout_neutral_ms=int(servos_raw.get("timeout_neutral_ms", 2000)),

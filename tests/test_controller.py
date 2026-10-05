@@ -154,3 +154,69 @@ async def test_mqtt_transport_fallback_in_controller(monkeypatch):
     assert isinstance(controller.transport, MockTransport)
     await controller.shutdown()
 
+
+@pytest.mark.asyncio
+async def test_auto_transport_prefers_serial(monkeypatch):
+    """Valida que el modo AUTO priorice el cable Serial si está disponible."""
+    monkeypatch.setattr("sounddevice.play", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sounddevice.wait", lambda *args, **kwargs: None)
+
+    app_config = AppConfig()
+    app_config.servos.transport = "auto"
+
+    monkeypatch.setattr(SerialTransport, "_resolve_port", lambda self: "/dev/ttyUSB0")
+    async def mock_serial_connect(self):
+        self._connected = True
+        return True
+    monkeypatch.setattr(SerialTransport, "connect", mock_serial_connect)
+
+    controller = SkullRobotController(app_config)
+    ok = await controller.initialize()
+    assert ok
+    assert isinstance(controller.transport, SerialTransport)
+    await controller.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_auto_transport_falls_back_to_mqtt(monkeypatch):
+    """Valida que el modo AUTO use MQTT si no se detecta cable Serial."""
+    monkeypatch.setattr("sounddevice.play", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sounddevice.wait", lambda *args, **kwargs: None)
+
+    app_config = AppConfig()
+    app_config.servos.transport = "auto"
+
+    monkeypatch.setattr(SerialTransport, "_resolve_port", lambda self: None)
+    async def mock_mqtt_connect(self):
+        self._connected = True
+        return True
+    monkeypatch.setattr(MqttTransport, "connect", mock_mqtt_connect)
+
+    controller = SkullRobotController(app_config)
+    ok = await controller.initialize()
+    assert ok
+    assert isinstance(controller.transport, MqttTransport)
+    await controller.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_auto_transport_falls_back_to_mock_when_both_unavailable(monkeypatch):
+    """Valida que el modo AUTO degrade a Mock si no hay ni Serial ni MQTT."""
+    monkeypatch.setattr("sounddevice.play", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sounddevice.wait", lambda *args, **kwargs: None)
+
+    app_config = AppConfig()
+    app_config.servos.transport = "auto"
+
+    monkeypatch.setattr(SerialTransport, "_resolve_port", lambda self: None)
+    async def mock_mqtt_fail(self):
+        return False
+    monkeypatch.setattr(MqttTransport, "connect", mock_mqtt_fail)
+
+    controller = SkullRobotController(app_config)
+    ok = await controller.initialize()
+    assert ok
+    assert isinstance(controller.transport, MockTransport)
+    await controller.shutdown()
+
+

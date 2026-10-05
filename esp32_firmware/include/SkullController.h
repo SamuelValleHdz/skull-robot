@@ -5,7 +5,10 @@
 
 class SkullController {
 public:
-    SkullController() : _lastPacketTime(0), _inFailsafe(false) {}
+    SkullController() 
+        : _lastPacketTime(0), _inFailsafe(false),
+          _trajectoryLength(0), _currentFrameIndex(0),
+          _isPlayingTrajectory(false), _lastFrameTime(0) {}
 
     void init() {
         Serial.println("[INFO] Inicializando articulaciones de Skull Robot...");
@@ -33,13 +36,28 @@ public:
     }
 
     void update() {
+        // 1. Reproducción de trayectoria sincronizada (Timeline frame a frame)
+        if (_isPlayingTrajectory) {
+            unsigned long now = millis();
+            if (now - _lastFrameTime >= FRAME_INTERVAL_MS) {
+                _lastFrameTime = now;
+                if (_currentFrameIndex < _trajectoryLength) {
+                    _mouth.setTarget(_mouthTrajectory[_currentFrameIndex]);
+                    _currentFrameIndex++;
+                } else {
+                    _isPlayingTrajectory = false;
+                    _mouth.toNeutral();
+                }
+            }
+        }
+
         _mouth.update();
         _eyebrowLeft.update();
         _eyebrowRight.update();
         if (ENABLE_NECK_SERVO) _neck.update();
 
-        // Verificación de Failsafe (pérdida de señal > 2000 ms)
-        if (!_inFailsafe && (millis() - _lastPacketTime > FAILSAFE_TIMEOUT_MS)) {
+        // Verificación de Failsafe (pérdida de señal > 2000 ms, solo si no hay timeline activo)
+        if (!_inFailsafe && !_isPlayingTrajectory && (millis() - _lastPacketTime > FAILSAFE_TIMEOUT_MS)) {
             _inFailsafe = true;
             Serial.println("[WARNING] Watchdog: Sin datos en 2s. Retornando a NEUTRAL.");
             toNeutral();
@@ -65,7 +83,13 @@ public:
             return;
         }
 
-        // Protocolo: M:<0-60>,CI:<0-180>,CD:<0-180>[,CU:<0-180>]
+        if (line.startsWith("SEQ:")) {
+            parseSequenceCommand(line);
+            return;
+        }
+
+        // Si es comando directo, cancela cualquier animación previa
+        _isPlayingTrajectory = false;
         parseDirectCommand(line);
     }
 
@@ -84,6 +108,7 @@ public:
     }
 
     void toNeutral() {
+        _isPlayingTrajectory = false;
         _mouth.toNeutral();
         _eyebrowLeft.toNeutral();
         _eyebrowRight.toNeutral();
@@ -119,11 +144,72 @@ private:
     unsigned long _lastPacketTime;
     bool _inFailsafe;
 
+    // Timeline / Sequence Buffering
+    static constexpr size_t MAX_TRAJECTORY_FRAMES = 512;
+    static constexpr unsigned long FRAME_INTERVAL_MS = 40; // 25 FPS (40ms por frame)
+    float _mouthTrajectory[MAX_TRAJECTORY_FRAMES];
+    size_t _trajectoryLength;
+    size_t _currentFrameIndex;
+    bool _isPlayingTrajectory;
+    unsigned long _lastFrameTime;
+
     void waitForServos(unsigned long durationMs) {
         unsigned long start = millis();
         while (millis() - start < durationMs) {
             update();
             delay(LOOP_TICK_MS);
+        }
+    }
+
+    void parseSequenceCommand(const String& line) {
+        // Formato: SEQ:CI=75,CD=80|0,2,5,10,12,12,10,6,2,0...
+        int pipeIdx = line.indexOf('|');
+        if (pipeIdx == -1) return;
+
+        String header = line.substring(4, pipeIdx); // después de "SEQ:"
+        String data = line.substring(pipeIdx + 1);
+
+        // 1. Extraer cejas
+        int ciIdx = header.indexOf("CI=");
+        if (ciIdx != -1) {
+            int ciEnd = header.indexOf(',', ciIdx);
+            if (ciEnd == -1) ciEnd = header.length();
+            float ci = header.substring(ciIdx + 3, ciEnd).toFloat();
+            _eyebrowLeft.setTarget(ci);
+        }
+
+        int cdIdx = header.indexOf("CD=");
+        if (cdIdx != -1) {
+            int cdEnd = header.indexOf(',', cdIdx);
+            if (cdEnd == -1) cdEnd = header.length();
+            float cd = header.substring(cdIdx + 3, cdEnd).toFloat();
+            _eyebrowRight.setTarget(cd);
+        }
+
+        // 2. Extraer trayectoria de mandíbula
+        _trajectoryLength = 0;
+        int idx = 0;
+        int dataLen = data.length();
+        while (idx < dataLen && _trajectoryLength < MAX_TRAJECTORY_FRAMES) {
+            int nextComma = data.indexOf(',', idx);
+            if (nextComma == -1) nextComma = dataLen;
+
+            String valStr = data.substring(idx, nextComma);
+            valStr.trim();
+            if (valStr.length() > 0) {
+                float val = valStr.toFloat();
+                _mouthTrajectory[_trajectoryLength++] = constrain(val, MOUTH_MIN_ANGLE, MOUTH_MAX_ANGLE);
+            }
+            idx = nextComma + 1;
+        }
+
+        if (_trajectoryLength > 0) {
+            _currentFrameIndex = 0;
+            _lastFrameTime = millis();
+            _isPlayingTrajectory = true;
+            _mouth.setTarget(_mouthTrajectory[0]);
+            Serial.printf("[INFO] Timeline recibido: %u frames (~%.2fs de habla fluida)\n",
+                          _trajectoryLength, (_trajectoryLength * FRAME_INTERVAL_MS) / 1000.0f);
         }
     }
 

@@ -11,6 +11,8 @@
 - **Memoria Conversacional**: Todo pipeline de diálogo continuo (`SpeechPipeline`, `run_voice_chat.py`) debe mantener una memoria a corto plazo en ventana corrediza (`conversation_history`, 10-12 mensajes) para preservar el hilo de la charla entre turnos, con soporte para reinicio explícito.
 - **Emociones Dinámicas por Frase**: Las expresiones faciales no son estáticas por turno. `SentenceBuffer` y `emotion_parser` deben detectar y propagar etiquetas de emoción en tiempo real por cada frase individual (`SpeechSentence.emotion`), permitiendo que el cráneo cambie de expresión facial a lo largo de una misma respuesta.
 - **Contraste Mecánico de Servos**: Los mapeos de ángulos en `EMOTION_EYEBROWS` deben mantener una deflexión contrastante (>= 35°-50° respecto a neutral 90°) para garantizar visibilidad clara de las emociones en el hardware físico.
+- **El Principio Dr. House en Prompts Hostiles**: En personajes arrogantes o cínicos de LLM, la hostilidad DEBE ejercerse a través de respuestas objetivas y técnicamente certeras, nunca mediante evasión o insultos vacíos. El modelo debe responder primero la duda con rigor, y rematar humillando la ignorancia del usuario. Se debe proporcionar un catálogo léxico diverso de jerga para evitar que modelos pequeños (3B) repitan los mismos clichés en bucle.
+- **Sincronización de Canto Híbrida (LRC en RAM + Fallback DSP)**: En modo canto, la discriminación analítica en tiempo real tiene límites físicos en pistas densas (pianos, percusiones, distorsión). El pipeline debe priorizar candados de letras sincronizadas vía MPRIS + APIs abiertas (LRCLIB), almacenadas 100% en RAM volátil sin tocar disco. Solo si la canción carece de letra, se cae al fallback analítico (Mid/Side + Silero VAD estricto `prob >= 0.50` + detector de transientes).
 
 ## 2. Manejo de Puntos de Ejecución en Runtime
 - Toda dependencia de hardware o red (puertos seriales, URLs de LM Studio, dispositivos de audio) debe tener:
@@ -18,6 +20,8 @@
   - Mensajes de error claros `[ERROR]` en lugar de excepciones no capturadas.
   - Mecanismos de reintento o fallback seguro (e.g. dispositivo de audio por defecto si el Bluetooth falla; posición neutral en ESP32 tras 2 segundos sin señal).
 - **Validación de Servicios de Voz**: Para `edge-tts`, usar únicamente voces de la lista pública gratuita de Microsoft Edge; voces exclusivas de Azure Speech fallan por falta de autenticación.
+- **Captura de Audio Dinámica (PipeWire/PulseAudio)**: No asumir que `get-default-sink` es el dispositivo de reproducción activo; las aplicaciones se rutean frecuentemente a sinks específicos independientes del default. La resolución debe priorizar sinks en estado `RUNNING`, permitir cambio en caliente (`[D]`) en el event loop sin bloquear servos, y manejar timeouts de lectura en sinks suspendidos.
+- **Búsqueda Difusa en Metadatos**: Toda consulta de metadatos musicales a APIs externas debe contar con un fallback de búsqueda difusa (`/api/search?q=...`) tras una búsqueda exacta fallida, para absorber nombres con colaboraciones, remixes o etiquetas de canales ("Topic", "feat.", etc.).
 
 ## 3. Concurrencia y Rendimiento
 - **Cero bloqueos en el Event Loop**: Operaciones de red, audio o serial deben ser asíncronas (`asyncio`) o ejecutarse en `run_in_executor`.
