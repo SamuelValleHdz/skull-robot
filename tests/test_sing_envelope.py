@@ -38,3 +38,74 @@ def test_mouth_closed_without_voice():
     t = np.arange(SAMPLE_RATE * 3) / SAMPLE_RATE
     chord = (0.4 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
     assert _run(chord, active=False).max() == 0
+
+
+def test_bass_beat_detector():
+    from run_sing_monitor import BassBeatDetector
+    detector = BassBeatDetector()
+
+    # Silencio produce cero impacto
+    silence = np.zeros(HOP, dtype=np.float32)
+    assert detector.process(silence) == 0.0
+
+    # Golpe de bombo a 80 Hz produce impacto
+    t = np.arange(HOP) / SAMPLE_RATE
+    kick = (0.8 * np.sin(2 * np.pi * 80 * t)).astype(np.float32)
+    impact = detector.process(kick)
+    assert impact > 0.0
+
+
+def test_musical_eyebrows_expressive_dynamics():
+    from run_sing_monitor import MusicalEyebrows
+    eyebrows = MusicalEyebrows(base=98, peak=124)
+
+    # 1. Modo Cantante: en notas fuertes (>0.8) cejas suben y muestran asimetría
+    left, right = 0, 0
+    for _ in range(10):
+        left, right = eyebrows.update(voice_level=0.9, voice_active=True, beat_impact=0.0, music_playing=True)
+    assert left > 115
+    assert right > 110
+    assert left > right  # Asimetría expresiva
+
+    # 2. Modo Instrumental / Groove: al callar la voz, reacciona al bombo
+    left_solo, right_solo = eyebrows.update(voice_level=0.0, voice_active=False, beat_impact=0.8, music_playing=True)
+    assert left_solo >= 98
+    assert right_solo >= 98
+
+    # 3. Silencio completo: retorna al reposo (98)
+    for _ in range(25):
+        left_rest, right_rest = eyebrows.update(voice_level=0.0, voice_active=False, beat_impact=0.0, music_playing=False)
+    assert left_rest == 98
+    assert right_rest == 98
+
+
+def test_sing_benchmark_metrics(tmp_path):
+    from run_sing_monitor import SingBenchmark
+    test_csv = str(tmp_path / "test_bench.csv")
+    bench = SingBenchmark(log_path=test_csv, enabled=True)
+
+    # 1. Ignorar si no hay letra
+    bench.record("track", lrc_has_lyrics=False, lrc_vocal=None, dsp_vocal=True, mid_rms=0.02, side_rms=0.01, vocal_rms=0.01, vad_prob=0.8, mouth_angle=8)
+    assert bench.total_frames == 0
+
+    # 2. Registrar True Positive
+    bench.record("track", lrc_has_lyrics=True, lrc_vocal=True, dsp_vocal=True, mid_rms=0.02, side_rms=0.01, vocal_rms=0.01, vad_prob=0.8, mouth_angle=8)
+    assert bench.tp == 1
+
+    # 3. Registrar True Negative
+    bench.record("track", lrc_has_lyrics=True, lrc_vocal=False, dsp_vocal=False, mid_rms=0.01, side_rms=0.01, vocal_rms=0.0, vad_prob=0.1, mouth_angle=0)
+    assert bench.tn == 1
+
+    # 4. Registrar False Positive (error)
+    bench.record("track", lrc_has_lyrics=True, lrc_vocal=False, dsp_vocal=True, mid_rms=0.03, side_rms=0.02, vocal_rms=0.01, vad_prob=0.6, mouth_angle=5)
+    assert bench.fp == 1
+
+    # 5. Registrar False Negative (error)
+    bench.record("track", lrc_has_lyrics=True, lrc_vocal=True, dsp_vocal=False, mid_rms=0.02, side_rms=0.01, vocal_rms=0.01, vad_prob=0.2, mouth_angle=0)
+    assert bench.fn == 1
+
+    assert bench.total_frames == 4
+    assert bench.accuracy == 50.0   # (1 TP + 1 TN) / 4 = 50%
+    assert bench.precision == 50.0  # 1 TP / (1 TP + 1 FP) = 50%
+    assert bench.recall == 50.0     # 1 TP / (1 TP + 1 FN) = 50%
+    bench.close()

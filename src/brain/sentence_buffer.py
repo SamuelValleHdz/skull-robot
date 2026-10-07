@@ -116,6 +116,8 @@ class SentenceBuffer:
 
         clean = clean_text_for_tts(clean_rem)
         if clean and len(clean) >= 2:
+            if not clean.endswith((".", "!", "?", ";", ":")):
+                clean += "."
             ready_sentences.append(
                 SpeechSentence(
                     text=clean,

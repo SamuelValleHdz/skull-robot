@@ -85,36 +85,37 @@ async def voice_chat_loop() -> None:
                 logger.debug("[DEBUG] Audio vacío o ruido de fondo descartado.")
                 continue
 
-            duration_s = len(audio) / config.mic.sample_rate
-            print(f"[PROCESANDO...] Audio capturado ({duration_s:.2f}s). Transcribiendo...")
-
-            # --- Fase 2: Transcribir (STT) ---
-            user_text = await stt.transcribe(audio)
-
-            if not user_text or not user_text.strip():
-                print("[INFO] No se reconoció texto claro. Volviendo a escuchar.")
-                continue
-
-            print(f"\n>>> TÚ: \"{user_text}\"")
-
-            # Comprobar comando de salida o reinicio de memoria
-            cleaned_input = user_text.strip().lower().rstrip(".,!?")
-            if cleaned_input in EXIT_WORDS:
-                print("[INFO] Comando de salida detectado. Cerrando sesión...")
-                break
-            if cleaned_input in RESET_WORDS:
-                pipeline.reset_history()
-                print("[SUCCESS] Memoria reiniciada. Empezando conversación desde cero.\n")
-                continue
-
-            # --- Fase 3: Generar respuesta LLM + TTS + Reproducir ---
-            print("\n[ROBOT PENSANDO Y HABLANDO...]")
-
-            # Anti-eco ON: silenciamos el micrófono mientras el robot habla
-            mic.is_robot_speaking = True
-            playback_task: Optional[asyncio.Task] = None
+            # Pausar la captura de inmediato: evita capturar audio mientras Whisper y el LLM procesan
+            mic.pause_listening()
 
             try:
+                duration_s = len(audio) / config.mic.sample_rate
+                print(f"[PROCESANDO...] Audio capturado ({duration_s:.2f}s). Transcribiendo...")
+
+                # --- Fase 2: Transcribir (STT) ---
+                user_text = await stt.transcribe(audio)
+
+                if not user_text or not user_text.strip():
+                    print("[INFO] No se reconoció texto claro. Volviendo a escuchar.")
+                    continue
+
+                print(f"\n>>> TÚ: \"{user_text}\"")
+
+                # Comprobar comando de salida o reinicio de memoria
+                cleaned_input = user_text.strip().lower().rstrip(".,!?")
+                if cleaned_input in EXIT_WORDS:
+                    print("[INFO] Comando de salida detectado. Cerrando sesión...")
+                    break
+                if cleaned_input in RESET_WORDS:
+                    pipeline.reset_history()
+                    print("[SUCCESS] Memoria reiniciada. Empezando conversación desde cero.\n")
+                    continue
+
+                # --- Fase 3: Generar respuesta LLM + TTS + Reproducir ---
+                print("\n[ROBOT PENSANDO Y HABLANDO...]")
+
+                playback_task: Optional[asyncio.Task] = None
+
                 async for chunk in pipeline.process_text_prompt(user_text, play_audio_locally=False):
                     print(
                         f"  -> Frase #{chunk.sentence_index} | "
@@ -137,10 +138,10 @@ async def voice_chat_loop() -> None:
                     await playback_task
 
             finally:
-                # Pequeña pausa de cola para que no queden residuos de audio en el buffer
+                # Pequeña pausa de cola para disipar cualquier eco remanente en la habitación
                 await asyncio.sleep(0.2)
-                # Anti-eco OFF: volvemos a escuchar
-                mic.is_robot_speaking = False
+                # Reactivar captura purgando cualquier audio residual
+                mic.resume_listening()
 
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("\n\n[INFO] Interrupción detectada. Cerrando limpiamente...")

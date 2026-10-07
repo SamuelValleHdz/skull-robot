@@ -51,20 +51,24 @@ async def main_async() -> None:
             if audio is None or len(audio) == 0:
                 continue
 
-            duration = len(audio) / config.mic.sample_rate
-            print(f"[PROCESANDO...] Audio recibido ({duration:.2f}s). Transcribiendo con Whisper...")
+            mic.pause_listening()
+            try:
+                duration = len(audio) / config.mic.sample_rate
+                print(f"[PROCESANDO...] Audio recibido ({duration:.2f}s). Transcribiendo con Whisper...")
 
-            t0 = time.time()
-            text = await stt.transcribe(audio)
-            elapsed = time.time() - t0
+                t0 = time.time()
+                text = await stt.transcribe(audio)
+                elapsed = time.time() - t0
 
-            if text:
-                print(f"\n>>> TÚ DIJISTE ({elapsed:.2f}s): \"{text}\"")
-                if text.lower().strip() in ["salir", "exit", "adiós", "adios"]:
-                    print("\n[INFO] Comando de salida detectado. Cerrando demo.")
-                    break
-            else:
-                print("[INFO] No se reconoció texto claro en el audio capturado.")
+                if text:
+                    print(f"\n>>> TÚ DIJISTE ({elapsed:.2f}s): \"{text}\"")
+                    if text.lower().strip() in ["salir", "exit", "adiós", "adios"]:
+                        print("\n[INFO] Comando de salida detectado. Cerrando demo.")
+                        break
+                else:
+                    print("[INFO] No se reconoció texto claro en el audio capturado.")
+            finally:
+                mic.resume_listening()
 
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("\n\n[INFO] Deteniendo escucha...")

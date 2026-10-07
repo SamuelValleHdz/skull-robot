@@ -104,6 +104,25 @@ class MicListener:
         self._audio_queue = None
         self.logger.info("[INFO] Captura de micrófono detenida.")
 
+    def drain_queue(self) -> None:
+        """Descarta cualquier audio residual acumulado en la cola asíncrona."""
+        if self._audio_queue is not None:
+            while not self._audio_queue.empty():
+                try:
+                    self._audio_queue.get_nowait()
+                except (asyncio.QueueEmpty, ValueError):
+                    break
+
+    def pause_listening(self) -> None:
+        """Pausa la captura descartando el audio entrante durante procesamiento STT/LLM/TTS."""
+        self.is_robot_speaking = True
+        self.drain_queue()
+
+    def resume_listening(self) -> None:
+        """Reactiva la captura de audio purgando residuos previos o eco."""
+        self.drain_queue()
+        self.is_robot_speaking = False
+
     async def listen_sentence(self) -> Optional[np.ndarray]:
         """
         Escucha hasta detectar que el usuario comenzó a hablar y posteriormente
@@ -112,6 +131,9 @@ class MicListener:
         """
         if not self._is_running or self._audio_queue is None:
             await self.start()
+
+        # Drenar cola para empezar limpios de cualquier audio residual
+        self.drain_queue()
 
         # Buffer circular para conservar ~300ms de audio previo al disparo (evita cortar consonantes iniciales)
         pre_buffer_size = int(0.3 / 0.05)  # ~6 bloques de 50ms

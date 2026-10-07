@@ -13,6 +13,8 @@ Controles en caliente:
   [Q/q] Salir y preguntar si guardar en config.yaml
 """
 import asyncio
+import csv
+from datetime import datetime
 import math
 import os
 import re
@@ -111,19 +113,218 @@ class VocalEnvelope:
         return int(round((modulated_level ** self.curve) * self.max_mouth)), level
 
 
-class EyebrowExpression:
-    """Cejas: acompañan la música en solos y suben con notas vocales."""
+class BassBeatDetector:
+    """Detecta los golpes de batería y bajo (< 160 Hz) para marcar el ritmo en tiempo real."""
 
-    def __init__(self, base: int, peak: int):
+    def __init__(self, fs: int = SAMPLE_RATE):
+        self.sos = butter(2, 160, btype="lowpass", fs=fs, output="sos")
+        self.zi = sosfilt_zi(self.sos) * 0.0
+        self.bass_env = 0.0
+
+    def process(self, frame: np.ndarray) -> float:
+        out, self.zi = sosfilt(self.sos, frame, zi=self.zi)
+        rms = float(np.sqrt(np.mean(out ** 2)))
+        beat_impact = max(0.0, rms - self.bass_env * 1.35)
+        self.bass_env += (rms - self.bass_env) * 0.15
+        return min(1.0, beat_impact * 8.0)
+
+
+class MusicalEyebrows:
+    """Cejas con inteligencia musical: siguen el ritmo en solos y la tensión al cantar."""
+
+    def __init__(self, base: int = 98, peak: int = 124):
         self.base = base
         self.peak = peak
-        self.slow = 0.0
+        self.vocal_energy = 0.0
+        self.beat_rebound = 0.0
+        self.tick = 0
 
-    def update(self, music_energy: float, voice_level: float, voice_active: bool) -> int:
-        target = voice_level if voice_active else min(1.0, music_energy * 2.5) * 0.35
-        alpha = 0.08 if target > self.slow else 0.03
-        self.slow += (target - self.slow) * alpha
-        return int(round(self.base + (self.peak - self.base) * self.slow))
+    def reset(self) -> None:
+        self.vocal_energy = 0.0
+        self.beat_rebound = 0.0
+        self.tick = 0
+
+    def update(
+        self,
+        voice_level: float,
+        voice_active: bool,
+        beat_impact: float = 0.0,
+        music_playing: bool = True,
+    ) -> Tuple[int, int]:
+        self.tick += 1
+        span = self.peak - self.base
+
+        if voice_active:
+            # 1. Modo Cantante: Sigue el esfuerzo vocal con ataque rápido
+            alpha = 0.30 if voice_level > self.vocal_energy else 0.08
+            self.vocal_energy += (voice_level - self.vocal_energy) * alpha
+
+            # Gesto de cantante: arqueo asimétrico en notas altas (> 50% de volumen)
+            asym = (self.vocal_energy ** 2) * 5.0
+
+            left_target = self.base + (span * self.vocal_energy) + asym
+            right_target = self.base + (span * self.vocal_energy) - (asym * 0.3)
+
+        elif music_playing:
+            # 2. Modo Instrumental / Groove: Rebota con el bombo y pone cara de atención
+            self.vocal_energy *= 0.85
+
+            # El bombo levanta un resorte que decae suavemente
+            self.beat_rebound = max(beat_impact * 0.45, self.beat_rebound * 0.75)
+
+            # Ceja izquierda ligeramente arqueada ("escuchando el solo") + rebote de compás
+            groove_offset = span * (0.12 + self.beat_rebound)
+            left_target = self.base + groove_offset + 3.0
+            right_target = self.base + groove_offset
+
+        else:
+            # 3. Silencio total: reposo neutro
+            self.vocal_energy *= 0.90
+            self.beat_rebound *= 0.80
+            left_target = float(self.base)
+            right_target = float(self.base)
+
+        return int(round(left_target)), int(round(right_target))
+
+
+EyebrowExpression = MusicalEyebrows
+
+
+class SingBenchmark:
+    """Telemetría y benchmarking: evalúa la predicción analítica DSP contra el Ground Truth (LRC)."""
+
+    def __init__(self, log_path: str = "logs/sing_benchmark.csv", enabled: bool = True):
+        self.log_path = log_path
+        self.enabled = enabled
+        self.tp = 0  # True Positive:  LRC=voz, DSP=voz
+        self.tn = 0  # True Negative:  LRC=silencio, DSP=silencio
+        self.fp = 0  # False Positive: LRC=silencio, DSP=voz (abrió por error en instrumentos)
+        self.fn = 0  # False Negative: LRC=voz, DSP=silencio (se quedó mudo con voz)
+        self.total_frames = 0
+        self._file = None
+        self._writer = None
+
+    def toggle(self) -> bool:
+        self.enabled = not self.enabled
+        return self.enabled
+
+    def _ensure_file(self) -> None:
+        if self._file is None and self.enabled:
+            os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
+            new_file = not os.path.exists(self.log_path)
+            self._file = open(self.log_path, "a", newline="", encoding="utf-8")
+            self._writer = csv.writer(self._file)
+            if new_file:
+                self._writer.writerow([
+                    "timestamp", "track", "lrc_vocal", "dsp_vocal",
+                    "mid_rms", "side_rms", "vocal_rms", "vad_prob",
+                    "mouth_angle", "result"
+                ])
+                self._file.flush()
+
+    def record(
+        self,
+        track_info: str,
+        lrc_has_lyrics: bool,
+        lrc_vocal: Optional[bool],
+        dsp_vocal: bool,
+        mid_rms: float,
+        side_rms: float,
+        vocal_rms: float,
+        vad_prob: float,
+        mouth_angle: int,
+    ) -> None:
+        if not lrc_has_lyrics or lrc_vocal is None:
+            return
+
+        self.total_frames += 1
+        truth = bool(lrc_vocal)
+        pred = bool(dsp_vocal)
+
+        if truth and pred:
+            self.tp += 1
+            result = "TP"
+        elif not truth and not pred:
+            self.tn += 1
+            result = "TN"
+        elif not truth and pred:
+            self.fp += 1
+            result = "FP"
+        else:
+            self.fn += 1
+            result = "FN"
+
+        if self.enabled:
+            self._ensure_file()
+            if self._writer:
+                self._writer.writerow([
+                    datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                    track_info,
+                    1 if truth else 0,
+                    1 if pred else 0,
+                    f"{mid_rms:.4f}",
+                    f"{side_rms:.4f}",
+                    f"{vocal_rms:.4f}",
+                    f"{vad_prob:.2f}",
+                    mouth_angle,
+                    result,
+                ])
+                if self.total_frames % 25 == 0:
+                    self._file.flush()
+
+    @property
+    def accuracy(self) -> float:
+        return ((self.tp + self.tn) / self.total_frames * 100.0) if self.total_frames > 0 else 0.0
+
+    @property
+    def precision(self) -> float:
+        denom = self.tp + self.fp
+        return (self.tp / denom * 100.0) if denom > 0 else 0.0
+
+    @property
+    def recall(self) -> float:
+        denom = self.tp + self.fn
+        return (self.tp / denom * 100.0) if denom > 0 else 0.0
+
+    def get_dashboard_summary(self) -> str:
+        if self.total_frames == 0:
+            status = "Grabando" if self.enabled else "En pausa"
+            return f"Esperando rola con LRC... [{status}]"
+        status = "Grabando" if self.enabled else "Pausa"
+        total_s = self.total_frames * FRAME_S
+        return (
+            f"Puntería: {self.accuracy:4.1f}% | Prec: {self.precision:4.1f}% | "
+            f"Rec: {self.recall:4.1f}% | Muestras: {total_s:.1f}s ({self.total_frames}f) [{status}]"
+        )
+
+    def close(self) -> None:
+        if self._file:
+            try:
+                self._file.flush()
+                self._file.close()
+            except Exception:
+                pass
+            self._file = None
+
+    def print_summary(self) -> None:
+        if self.total_frames == 0:
+            return
+        total_time_s = self.total_frames * FRAME_S
+        print("\n" + "=" * 70)
+        print("        REPORTE DE BENCHMARK DE DETECCIÓN (DSP vs LRC)          ")
+        print("=" * 70)
+        print(f" Tiempo analizado con letras : {total_time_s:.1f}s ({self.total_frames} frames a 50Hz)")
+        print(f" Puntería General (Accuracy) : {self.accuracy:.1f}%")
+        print(f" Precisión (Sin Falsos Pos)  : {self.precision:.1f}%")
+        print(f" Cobertura (Recall / Sensib) : {self.recall:.1f}%")
+        print("-" * 70)
+        print(f" [TP] Aciertos Cantando      : {self.tp} frames ({self.tp * FRAME_S:.1f}s)")
+        print(f" [TN] Aciertos en Silencio   : {self.tn} frames ({self.tn * FRAME_S:.1f}s)")
+        print(f" [FP] Falsos Positivos       : {self.fp} frames ({self.fp * FRAME_S:.1f}s) <- Abrió con instrumentos")
+        print(f" [FN] Falsos Negativos       : {self.fn} frames ({self.fn * FRAME_S:.1f}s) <- Se calló cantando")
+        if self.enabled:
+            print(f"\n [LOG] Datos guardados en: {self.log_path}")
+        print("=" * 70 + "\n")
 
 
 class SystemAudioCapture:
@@ -333,7 +534,9 @@ def render_dashboard(
     vibrato: float,
     mouth: int,
     max_mouth: int,
-    brow: int,
+    brow_left: int,
+    brow_right: int,
+    bench_summary: str = "",
 ) -> None:
     gate_badge = "\033[1;32m[  VOZ DETECTADA  ]\033[0m" if active else "\033[1;33m[ INSTRUMENTAL / SILENCIO ]\033[0m"
 
@@ -362,9 +565,11 @@ def render_dashboard(
         f"     Vibrato (4.2 Hz) : \033[1;37m{vibrato:.2f}\033[0m  \033[0;36m[M/m: +/- 0.02]\033[0m\n\n"
         "\033[1;33m [4] MOVIMIENTO DE SERVOS\033[0m\n"
         f"     Mandíbula (0-{max_mouth}°) : [{bar(mouth, max_mouth)}] \033[1;32m{mouth:02d}°\033[0m\n"
-        f"     Cejas Izq / Der  : {brow:03d}° / {brow:03d}°\n\n"
+        f"     Cejas Izq / Der  : {brow_left:03d}° / {brow_right:03d}°\n\n"
+        f"\033[1;33m [5] TELEMETRÍA BENCHMARK (DSP vs LRC GROUND TRUTH)\033[0m\n"
+        f"     {bench_summary}\n\n"
         "\033[0;37m──────────────────────────────────────────────────────────────────────\033[0m\n"
-        "\033[1;37m Controles:\033[0m \033[0;32m[D/d]\033[0m Salida | \033[0;32m[V/v]\033[0m Umbral Voz | \033[0;32m[A/a]\033[0m VAD | \033[0;32m[C/c]\033[0m Cancelación | \033[0;32m[S/s]\033[0m Curva | \033[0;32m[M/m]\033[0m Vibrato | \033[0;32m[R/r]\033[0m Reset | \033[0;31m[Q/q]\033[0m Salir \033[K\n"
+        "\033[1;37m Controles:\033[0m \033[0;32m[D/d]\033[0m Salida | \033[0;32m[B/b]\033[0m Log Bench | \033[0;32m[V/v]\033[0m Umbral Voz | \033[0;32m[A/a]\033[0m VAD | \033[0;32m[C/c]\033[0m Cancelación | \033[0;32m[S/s]\033[0m Curva | \033[0;32m[M/m]\033[0m Vibrato | \033[0;32m[R/r]\033[0m Reset | \033[0;31m[Q/q]\033[0m Salir \033[K\n"
     )
     sys.stdout.write(out)
     sys.stdout.flush()
@@ -396,7 +601,7 @@ def save_calibration_to_yaml(
         return False
 
 
-async def run_sing() -> None:
+async def run_sing(enable_bench: bool = True) -> None:
     config = load_config("config/config.yaml")
     sc = config.sing
 
@@ -429,12 +634,15 @@ async def run_sing() -> None:
 
     max_hangover_frames = max(1, int((sc.vad_hangover_ms / 1000.0) / FRAME_S))
     hangover_frames = 0
+    dsp_hangover_frames = 0
     prev_vocal_rms = 0.0
 
     band_mid = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
     band_side = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
+    beat_detector = BassBeatDetector()
     envelope = VocalEnvelope(config.servos.mouth.max, sc.agc_window_s, current_curve, current_vibrato)
-    brows = EyebrowExpression(sc.eyebrow_base, sc.eyebrow_peak)
+    brows = MusicalEyebrows(sc.eyebrow_base, sc.eyebrow_peak)
+    bench = SingBenchmark(enabled=enable_bench)
     vad_buf = np.zeros(VAD_WINDOW, dtype=np.float32)
 
     m_rng, l_rng, r_rng = config.servos.mouth, config.servos.eyebrow_left, config.servos.eyebrow_right
@@ -454,6 +662,8 @@ async def run_sing() -> None:
                         break
                     elif key in ("d", "D", "\t"):
                         capture.cycle_device()
+                    elif key in ("b", "B"):
+                        bench.toggle()
                     elif key == "V":
                         current_voice_thresh = min(0.0300, round(current_voice_thresh + 0.0005, 4))
                     elif key == "v":
@@ -491,6 +701,9 @@ async def run_sing() -> None:
 
                 mid, side = frame
 
+                # 0. Detección de impacto de bombo / percusión en graves (< 160 Hz)
+                beat_impact = beat_detector.process(mid)
+
                 # Pasa-banda 300-3000 Hz
                 mid_filt = band_mid.process(mid)
                 side_filt = band_side.process(side)
@@ -516,37 +729,52 @@ async def run_sing() -> None:
                 is_percussive = (vocal_rms > 0.015) and (vocal_rms > prev_vocal_rms * 2.8) and (prob < 0.65)
                 prev_vocal_rms = vocal_rms
 
-                # 4. Decisión vocal: si hay letra sincronizada (LRC), manda el candado karaoke
+                # 4. Decisión Analítica Pura del DSP (para comparar contra LRC o usar en fallback)
+                dsp_is_vocal = (
+                    (prob >= current_vad_thresh)
+                    and (vocal_rms >= current_voice_thresh)
+                    and (stereo_width < 0.85)
+                    and not is_percussive
+                )
+                if dsp_is_vocal:
+                    dsp_hangover_frames = max_hangover_frames
+                else:
+                    dsp_hangover_frames = max(0, dsp_hangover_frames - 1)
+                dsp_voice_active = (dsp_hangover_frames > 0) and (vocal_rms >= current_voice_thresh * 0.4)
+
+                # Decisión final de articulación física
                 if lyrics_state.has_lyrics:
                     if not lyrics_state.is_vocal_section:
                         # CANDADO KARAOKE: Silencio instrumental 100% garantizado
-                        is_vocal = False
-                        hangover_frames = 0
                         voice_active = False
                     else:
                         # Sección con letra: modula con el audio real
                         voice_active = (vocal_rms >= current_voice_thresh * 0.5) and not is_percussive
                 else:
-                    # Modo Fallback Analítico en Vivo (DSP + VAD + anti-percusión)
-                    is_vocal = (
-                        (prob >= current_vad_thresh)
-                        and (vocal_rms >= current_voice_thresh)
-                        and (stereo_width < 0.85)
-                        and not is_percussive
-                    )
-                    if is_vocal:
-                        hangover_frames = max_hangover_frames
-                    else:
-                        hangover_frames = max(0, hangover_frames - 1)
-                    voice_active = (hangover_frames > 0) and (vocal_rms >= current_voice_thresh * 0.4)
+                    voice_active = dsp_voice_active
 
                 mouth, level = envelope.process(vocal_rms, voice_active)
-                brow = brows.update(mid_rms, level, voice_active)
+                music_playing = mid_rms > 0.006
+                brow_l, brow_r = brows.update(level, voice_active, beat_impact, music_playing)
+
+                # Telemetría de benchmarking: compara predicción DSP vs verdad de LRC
+                if lyrics_state.has_lyrics:
+                    bench.record(
+                        track_info=f"{lyrics_state.artist} - {lyrics_state.title}",
+                        lrc_has_lyrics=lyrics_state.has_lyrics,
+                        lrc_vocal=lyrics_state.is_vocal_section,
+                        dsp_vocal=dsp_voice_active,
+                        mid_rms=mid_rms,
+                        side_rms=side_rms,
+                        vocal_rms=vocal_rms,
+                        vad_prob=prob,
+                        mouth_angle=mouth,
+                    )
 
                 await controller.transport.send(ServoCommand(
                     mouth=int(np.clip(mouth, m_rng.min, m_rng.max)),
-                    eyebrow_left=int(np.clip(brow, l_rng.min, l_rng.max)),
-                    eyebrow_right=int(np.clip(brow, r_rng.min, r_rng.max)),
+                    eyebrow_left=int(np.clip(brow_l, l_rng.min, l_rng.max)),
+                    eyebrow_right=int(np.clip(brow_r, r_rng.min, r_rng.max)),
                 ))
 
                 frame_count += 1
@@ -582,14 +810,18 @@ async def run_sing() -> None:
                         vibrato=current_vibrato,
                         mouth=mouth,
                         max_mouth=m_rng.max,
-                        brow=brow,
+                        brow_left=brow_l,
+                        brow_right=brow_r,
+                        bench_summary=bench.get_dashboard_summary(),
                     )
         except (KeyboardInterrupt, asyncio.CancelledError):
             pass
         finally:
+            bench.close()
             await controller.shutdown()
 
     print("\n[SUCCESS] Modo canto detenido. Servos en neutral.")
+    bench.print_summary()
 
     changed = (
         (current_voice_thresh != initial_voice)
@@ -615,7 +847,12 @@ async def run_sing() -> None:
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Skull Robot - Modo Canto v3")
+    parser.add_argument("--no-bench", action="store_true", help="Desactivar registro de telemetría a logs/sing_benchmark.csv")
+    args = parser.parse_args()
+
     try:
-        asyncio.run(run_sing())
+        asyncio.run(run_sing(enable_bench=not args.no_bench))
     except KeyboardInterrupt:
         pass

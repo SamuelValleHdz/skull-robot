@@ -12,6 +12,8 @@ __pycache__/
 .vscode/
 .idea/
 *.log
+*.csv
+logs/
 
 # Modelos binarios pesados (ONNX, PyTorch, checkpoints)
 models/
