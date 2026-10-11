@@ -18,11 +18,11 @@ public:
                       MOUTH_INVERTED, MOUTH_SPEED_STEP);
 
         _eyebrowLeft.attach(PIN_SERVO_EYEBROW_LEFT, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US,
-                            EYEBROW_MIN_ANGLE, EYEBROW_MAX_ANGLE, EYEBROW_NEUTRAL_ANGLE,
+                            EYEBROW_MIN_ANGLE, EYEBROW_MAX_ANGLE, EYEBROW_LEFT_NEUTRAL_ANGLE,
                             EYEBROW_LEFT_INVERTED, EYEBROW_SPEED_STEP);
 
         _eyebrowRight.attach(PIN_SERVO_EYEBROW_RIGHT, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US,
-                             EYEBROW_MIN_ANGLE, EYEBROW_MAX_ANGLE, EYEBROW_NEUTRAL_ANGLE,
+                             EYEBROW_MIN_ANGLE, EYEBROW_MAX_ANGLE, EYEBROW_RIGHT_NEUTRAL_ANGLE,
                              EYEBROW_RIGHT_INVERTED, EYEBROW_SPEED_STEP);
 
         if (ENABLE_NECK_SERVO) {
@@ -214,6 +214,10 @@ private:
     }
 
     void parseDirectCommand(const String& line) {
+        float prevM = _mouth.getTargetAngle();
+        float prevCI = _eyebrowLeft.getTargetAngle();
+        float prevCD = _eyebrowRight.getTargetAngle();
+
         int idx = 0;
         while (idx < line.length()) {
             int nextComma = line.indexOf(',', idx);
@@ -239,6 +243,14 @@ private:
                 }
             }
             idx = nextComma + 1;
+        }
+
+        if (abs(_mouth.getTargetAngle() - prevM) > 0.05f || 
+            abs(_eyebrowLeft.getTargetAngle() - prevCI) > 0.05f || 
+            abs(_eyebrowRight.getTargetAngle() - prevCD) > 0.05f) {
+            Serial.printf("[SERVO-TARGET] M:%.1f (lim:%.0f-%.0f), CI:%.1f, CD:%.1f\n",
+                          _mouth.getTargetAngle(), MOUTH_MIN_ANGLE, MOUTH_MAX_ANGLE,
+                          _eyebrowLeft.getTargetAngle(), _eyebrowRight.getTargetAngle());
         }
     }
 };

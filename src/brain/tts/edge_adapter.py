@@ -70,3 +70,9 @@ class EdgeTTSAdapter(BaseTTSAdapter):
         except Exception as e:
             self.logger.error(f"[ERROR] Fallo al sintetizar oración con edge-tts '{sentence.text}': {e}")
             return None
+
+    def set_voice(self, voice_name: str) -> None:
+        """Actualiza la voz activa de edge-tts."""
+        self.config.voice = voice_name
+        self.logger.info(f"[SUCCESS] Voz de Edge-TTS cambiada a: {voice_name}")
+

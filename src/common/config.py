@@ -102,8 +102,8 @@ class ServosConfig:
     mqtt_port: int = 1883
     mqtt_topic: str = "skull/servos"
     mouth: ServoRange = field(default_factory=lambda: ServoRange(min=0, max=12, neutral=0))
-    eyebrow_left: ServoRange = field(default_factory=lambda: ServoRange(min=75, max=125, neutral=100))
-    eyebrow_right: ServoRange = field(default_factory=lambda: ServoRange(min=75, max=125, neutral=100))
+    eyebrow_left: ServoRange = field(default_factory=lambda: ServoRange(min=80, max=140, neutral=100))
+    eyebrow_right: ServoRange = field(default_factory=lambda: ServoRange(min=70, max=140, neutral=85))
 
 
 @dataclass
@@ -236,14 +236,14 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
                 neutral=mouth_raw.get("neutral", 0),
             ),
             eyebrow_left=ServoRange(
-                min=el_raw.get("min", 75),
-                max=el_raw.get("max", 125),
+                min=el_raw.get("min", 80),
+                max=el_raw.get("max", 140),
                 neutral=el_raw.get("neutral", 100),
             ),
             eyebrow_right=ServoRange(
-                min=er_raw.get("min", 75),
-                max=er_raw.get("max", 125),
-                neutral=er_raw.get("neutral", 100),
+                min=er_raw.get("min", 70),
+                max=er_raw.get("max", 140),
+                neutral=er_raw.get("neutral", 85),
             ),
         ),
         sing=SingConfig(

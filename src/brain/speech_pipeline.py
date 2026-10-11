@@ -47,6 +47,11 @@ class SpeechPipeline:
         self.conversation_history.clear()
         self.logger.info("[INFO] Memoria de conversación reiniciada.")
 
+    def switch_voice_profile(self, profile) -> bool:
+        """Cambia el perfil de voz activo en el motor TTS."""
+        return self.tts.switch_profile(profile)
+
+
     async def initialize(self) -> bool:
         """Verifica la salud de los servicios externos (LM Studio, etc.)."""
         self.logger.info("[INFO] Inicializando componentes del Brain...")

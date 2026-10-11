@@ -41,8 +41,8 @@ def test_lipsync_speech_volume():
 
     assert cmd.mouth > 0
     assert cmd.mouth <= config.mouth.max
-    assert 75 <= cmd.eyebrow_left <= 125
-    assert 75 <= cmd.eyebrow_right <= 125
+    assert 80 <= cmd.eyebrow_left <= 140
+    assert 70 <= cmd.eyebrow_right <= 140
 
 
 def test_lipsync_emotion_mapping():
@@ -50,10 +50,10 @@ def test_lipsync_emotion_mapping():
     silence = b"\x00" * 960
 
     emotions_expected = [
-        (Emotion.FELIZ, 112, 112),
-        (Emotion.ENOJADO, 77, 77),
-        (Emotion.TRISTE, 85, 85),
-        (Emotion.SORPRENDIDO, 123, 123),
+        (Emotion.FELIZ, 115, 105),
+        (Emotion.ENOJADO, 82, 72),
+        (Emotion.TRISTE, 90, 77),
+        (Emotion.SORPRENDIDO, 135, 133),
     ]
 
     for emotion, ci_target, cd_target in emotions_expected:

@@ -5,13 +5,13 @@ import numpy as np
 from src.common.config import ServosConfig
 from src.common.types import Emotion, ServoCommand
 
-# Mapeo base de ángulos de cejas (CI, CD) en grados (75° a 125°, neutral 100°)
+# Mapeo base de ángulos de cejas (CI, CD) en grados (CI: 80°-140°, CD: 70°-140°)
 EMOTION_EYEBROWS: Dict[Emotion, Tuple[int, int]] = {
-    Emotion.NEUTRAL: (100, 100),
-    Emotion.FELIZ: (112, 112),        # Arqueadas suaves hacia arriba
-    Emotion.TRISTE: (85, 85),         # Caídas hacia afuera
-    Emotion.ENOJADO: (77, 77),        # Fruncidas agresivas hacia el centro
-    Emotion.SORPRENDIDO: (123, 123),  # Apertura máxima hacia arriba
+    Emotion.NEUTRAL: (100, 85),
+    Emotion.FELIZ: (115, 105),        # Arqueadas suaves hacia arriba
+    Emotion.TRISTE: (90, 77),         # Caídas hacia afuera
+    Emotion.ENOJADO: (82, 72),        # Fruncidas agresivas hacia el centro
+    Emotion.SORPRENDIDO: (135, 133),  # Apertura máxima hacia arriba
 }
 
 
@@ -53,37 +53,36 @@ class RMSLipSync:
         return int(np.clip(angle, self.config.mouth.min, self.config.mouth.max))
 
     def map_command(self, pcm_window: bytes, emotion: Emotion) -> ServoCommand:
-        """Genera un ServoCommand completo con apertura de boca y cejas dinámicas y expresivas."""
+        """Genera un ServoCommand completo con apertura de boca y cejas dinámicas y simétricas."""
         raw_rms = self.compute_rms(pcm_window)
         mouth_angle = self.rms_to_mouth_angle(raw_rms)
         self.step_count += 1
 
-        base_ci, base_cd = EMOTION_EYEBROWS.get(emotion, (100, 100))
+        base_ci, base_cd = EMOTION_EYEBROWS.get(emotion, (100, 85))
 
-        # 1. Gesticulación orgánica viva (desfasada para evitar efecto de bloque tieso)
+        # 1. Gesticulación orgánica viva (simétrica y en fase para ambas cejas)
         t = self.step_count * 0.040
-        wave_left = int(5.0 * math.sin(t * 3.5))
-        wave_right = int(4.0 * math.sin(t * 3.0 + 0.5))
+        wave = int(4.0 * math.sin(t * 3.5))
 
         # 2. Énfasis dinámico por energía vocal (golpes de voz y apertura mandibular)
         mouth_ratio = mouth_angle / max(1, self.config.mouth.max)
-        voice_emphasis = int(9.0 * mouth_ratio)
+        voice_emphasis = int(8.0 * mouth_ratio)
 
         if emotion == Emotion.ENOJADO:
-            # En enojo: con cada acento vocal frunce con más fuerza hacia abajo
-            ci = base_ci - voice_emphasis + wave_left
-            cd = base_cd - voice_emphasis + wave_right
+            # En enojo: ambas fruncen con más fuerza hacia abajo
+            ci = base_ci - voice_emphasis + wave
+            cd = base_cd - voice_emphasis + wave
         elif emotion in (Emotion.SORPRENDIDO, Emotion.FELIZ):
-            # En sorpresa/alegría: se disparan hacia arriba al hablar
-            ci = base_ci + voice_emphasis + wave_left
-            cd = base_cd + voice_emphasis + wave_right
+            # En sorpresa/alegría: ambas suben al hablar
+            ci = base_ci + voice_emphasis + wave
+            cd = base_cd + voice_emphasis + wave
         elif emotion == Emotion.TRISTE:
-            ci = base_ci - voice_emphasis - wave_left
-            cd = base_cd - voice_emphasis - wave_right
+            ci = base_ci - voice_emphasis - wave
+            cd = base_cd - voice_emphasis - wave
         else:
-            # En neutral: gesto inquisitivo (la izquierda enfatiza la entonación)
-            ci = base_ci + voice_emphasis + wave_left
-            cd = base_cd + int(voice_emphasis * 0.4) + wave_right
+            # En neutral: ambas acompañan la prosodia de forma simétrica
+            ci = base_ci + voice_emphasis + wave
+            cd = base_cd + voice_emphasis + wave
 
         ci = int(np.clip(ci, self.config.eyebrow_left.min, self.config.eyebrow_left.max))
         cd = int(np.clip(cd, self.config.eyebrow_right.min, self.config.eyebrow_right.max))

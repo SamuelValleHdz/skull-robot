@@ -2,7 +2,7 @@
 import asyncio
 import logging
 from pathlib import Path
-from typing import Optional, Any
+from typing import Optional, Any, Dict
 import numpy as np
 
 try:
@@ -105,3 +105,24 @@ class KokoroTTSAdapter(BaseTTSAdapter):
                 return None
 
         return await loop.run_in_executor(None, _synth_blocking)
+
+    def set_blend(self, blend: Dict[str, float]) -> bool:
+        """Actualiza el blend de voces dinámicamente recalculando el vector de estilo."""
+        if not self._kokoro:
+            return False
+        try:
+            combined_style = None
+            for voice_name, weight in blend.items():
+                style = self._kokoro.get_voice_style(voice_name)
+                if combined_style is None:
+                    combined_style = float(weight) * style
+                else:
+                    combined_style += float(weight) * style
+            self._kokoro_voice = combined_style
+            self.config.blend = blend
+            self.logger.info(f"[SUCCESS] Blend de Kokoro actualizado dinámicamente: {blend}")
+            return True
+        except Exception as e:
+            self.logger.error(f"[ERROR] Error al cambiar blend de Kokoro: {e}")
+            return False
+

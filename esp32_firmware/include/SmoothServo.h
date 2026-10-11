@@ -5,9 +5,9 @@
 class SmoothServo {
 public:
     SmoothServo() 
-        : _pin(-1), _minAngle(0.0f), _maxAngle(180.0f), _neutralAngle(90.0f),
-          _inverted(false), _speedStep(2.0f), _currentAngle(90.0f),
-          _targetAngle(90.0f), _isAttached(false) {}
+        : _pin(-1), _minAngle(0.0f), _maxAngle(180.0f), _neutralAngle(0.0f),
+          _inverted(false), _speedStep(2.0f), _currentAngle(0.0f),
+          _targetAngle(0.0f), _isAttached(false) {}
 
     bool attach(int pin, int minPulseUs, int maxPulseUs, 
                 float minAngle, float maxAngle, float neutralAngle, 
@@ -18,6 +18,8 @@ public:
         _neutralAngle = constrain(neutralAngle, minAngle, maxAngle);
         _inverted = inverted;
         _speedStep = max(0.1f, speedStep);
+        _currentAngle = _neutralAngle;
+        _targetAngle = _neutralAngle;
 
         _servo.setPeriodHertz(50);
         int channel = _servo.attach(_pin, minPulseUs, maxPulseUs);
@@ -28,7 +30,7 @@ public:
         }
 
         _isAttached = true;
-        snapTo(_neutralAngle);
+        writeHardware(_neutralAngle);
         return true;
     }
 

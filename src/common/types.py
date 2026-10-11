@@ -69,3 +69,53 @@ class RobotState:
     is_speaking: bool = False
     current_emotion: Emotion = Emotion.NEUTRAL
     audio_state: AudioMonitorState = AudioMonitorState.SILENCIO
+
+
+@dataclass
+class SingTelemetry:
+    """Snapshot inmutable de telemetría a 50 Hz para la TUI de Canto."""
+    source: str = ""
+    device_label: str = ""
+    track_info: str = ""
+    lyric_line: str = ""
+    hw_status: str = ""
+    mid_rms: float = 0.0
+    side_rms: float = 0.0
+    vocal_rms: float = 0.0
+    prob: float = 0.0
+    vad_thresh: float = 0.15
+    voice_thresh: float = 0.0180
+    side_cancel: float = 0.80
+    active: bool = False
+    floor: float = 0.0
+    peak: float = 0.0
+    level: float = 0.0
+    curve: float = 1.15
+    vibrato: float = 0.15
+    mouth: int = 0
+    max_mouth: int = 12
+    brow_left: int = 100
+    brow_right: int = 100
+    bench_summary: str = ""
+
+
+@dataclass
+class VoiceChatTelemetry:
+    """Snapshot de telemetría del diálogo y servos para la TUI de Voice Chat."""
+    state_label: str = "ESCUCHANDO"       # ESCUCHANDO, PROCESANDO_STT, PENSANDO_LLM, HABLANDO, MUTED
+    transport_status: str = "OFFLINE"
+    tts_engine: str = "kokoro"
+    tts_profile: str = "Femenino"
+    llm_model: str = "llama-3.2-3b"
+    mic_rms: float = 0.0
+    mic_energy_threshold: float = 0.015
+    is_muted: bool = False
+    mouth: int = 0
+    max_mouth: int = 12
+    brow_left: int = 100
+    brow_right: int = 100
+    current_emotion: str = "neutral"
+    last_user_prompt: str = ""
+    last_robot_reply: str = ""
+    latency_summary: str = ""
+

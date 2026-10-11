@@ -18,7 +18,7 @@ class SentenceBuffer:
     emite oraciones completas en cuanto se detecta un delimitador.
     """
 
-    def __init__(self, min_chars: int = 30):
+    def __init__(self, min_chars: int = 16):
         self.min_chars = min_chars
         self.raw_buffer = ""
         self.detected_emotion: Emotion = Emotion.NEUTRAL
