@@ -24,9 +24,9 @@ constexpr int SERVO_MIN_PULSE_US = 1000;
 constexpr int SERVO_MAX_PULSE_US = 2000;
 
 // Límites mecánicos (grados) para evitar forzar engranes
-constexpr float MOUTH_MIN_ANGLE     = 0.0f;
-constexpr float MOUTH_MAX_ANGLE     = 12.0f; // Rango libre para calibración mecánica (antes 12.0f)
-constexpr float MOUTH_NEUTRAL_ANGLE = 0.0f;
+constexpr float MOUTH_MIN_ANGLE     = 50.0f;
+constexpr float MOUTH_MAX_ANGLE     = 95.0f;  // Límite físico absoluto
+constexpr float MOUTH_NEUTRAL_ANGLE = 50.0f;  // Reposo / boca cerrada
 
 constexpr float EYEBROW_MIN_ANGLE           = 0.0f;   // Rango completo de microservo (0-180)
 constexpr float EYEBROW_MAX_ANGLE           = 180.0f;  // Rango completo de microservo (0-180)
@@ -65,10 +65,10 @@ struct FacialExpression {
 };
 
 const FacialExpression PRESET_EXPRESSIONS[] = {
-    {"neutral",      0.0f, 100.0f,  85.0f},
-    {"feliz",        4.0f, 115.0f, 105.0f},
-    {"triste",       0.0f,  90.0f,  77.0f},
-    {"enojado",      0.0f,  82.0f,  72.0f},
-    {"sorprendido", 12.0f, 135.0f, 133.0f}
+    {"neutral",     50.0f, 100.0f,  85.0f},
+    {"feliz",       55.0f, 115.0f, 105.0f},
+    {"triste",      50.0f,  90.0f,  77.0f},
+    {"enojado",     50.0f,  82.0f,  72.0f},
+    {"sorprendido", 88.0f, 135.0f, 133.0f}
 };
 constexpr size_t NUM_EXPRESSIONS = sizeof(PRESET_EXPRESSIONS) / sizeof(PRESET_EXPRESSIONS[0]);

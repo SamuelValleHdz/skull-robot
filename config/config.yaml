@@ -124,9 +124,9 @@ servos:
   mqtt_topic: "skull/servos"
 
   mouth:
-    min: 0
-    max: 12
-    neutral: 0
+    min: 50
+    max: 75              # Rango dinámico: 50° cerrado a 75° apertura cantando (tope físico ESP32: 95°)
+    neutral: 50
   eyebrow_left:
     min: 80
     max: 140
@@ -143,7 +143,7 @@ sing:
   voice_threshold: 0.0180       # Umbral RMS mínimo calibrado con benchmark de 139k frames
   side_cancel: 0.80             # Factor de cancelación de instrumentos a los lados (Mid/Side)
   mouth_curve: 1.15              # <1 abre más con sílabas suaves
-  vibrato_depth: 0.15           # Modulación orgánica en notas largas (3-5 Hz)
+  vibrato_depth: 0.0            # 0.0 = Eliminado el temblor / vibrato artificial
   vad_threshold: 0.15            # Probabilidad VAD adaptada para pistas con música (antes 0.50)
   vad_hangover_ms: 150          # Mantiene la compuerta abierta tras la última voz
   agc_window_s: 2.0             # Ventana de olvido del pico (AGC)

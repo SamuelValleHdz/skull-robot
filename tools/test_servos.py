@@ -72,7 +72,7 @@ class ServoCalibrator:
         self.baud = baud
 
         # Ángulos actuales (inician en neutro)
-        self.mouth = 0          # 0° a 12° (Límite mecánico estricto)
+        self.mouth = 50         # 50° a 95° (Neutral: 50°)
         self.brow_left = 100    # 0° a 180° (Neutral: 100°)
         self.brow_right = 85    # 0° a 180° (Neutral: 85°)
 
@@ -95,7 +95,7 @@ class ServoCalibrator:
     def reset_neutral(self) -> None:
         """Regresa todos los motores a neutral."""
         with self.lock:
-            self.mouth = 0
+            self.mouth = 50
             self.brow_left = 100
             self.brow_right = 85
         self._send_command()
@@ -138,7 +138,7 @@ class ServoCalibrator:
         """Ajusta el ángulo del motor seleccionado."""
         with self.lock:
             if self.active_motor == 1:
-                self.mouth = max(0, min(12, self.mouth + delta))
+                self.mouth = max(50, min(95, self.mouth + delta))
             elif self.active_motor == 2:
                 self.brow_left = max(0, min(180, self.brow_left + delta))
             elif self.active_motor == 3:
@@ -149,7 +149,7 @@ class ServoCalibrator:
         """Asigna un ángulo exacto al motor activo."""
         with self.lock:
             if self.active_motor == 1:
-                self.mouth = max(0, min(12, angle))
+                self.mouth = max(50, min(95, angle))
             elif self.active_motor == 2:
                 self.brow_left = max(0, min(180, angle))
             elif self.active_motor == 3:
@@ -165,7 +165,7 @@ class ServoCalibrator:
         m2_mark = f"{B_CYAN}> [2]{RESET}" if self.active_motor == 2 else "  [2]"
         m3_mark = f"{B_CYAN}> [3]{RESET}" if self.active_motor == 3 else "  [3]"
 
-        m_bar = bar(self.mouth, 0, 12, 16)
+        m_bar = bar(self.mouth, 50, 95, 16)
         l_bar = bar(self.brow_left, 0, 180, 16)
         r_bar = bar(self.brow_right, 0, 180, 16)
 
@@ -187,7 +187,7 @@ class ServoCalibrator:
             f"{B_CYAN}╚══════════════════════════════════════════════════════════════════╝{RESET}\n"
             f" Puerto : {B_WHITE}{self.port}{RESET} ({self.baud} baud) | Keepalive: {B_GREEN}ACTIVO (20 Hz){RESET}\n\n"
             f" {BOLD}POSICIONES FIJAS ACTUALES:{RESET}\n\n"
-            f" {m1_mark} Boca / Mandíbula : [{m_bar}] {B_GREEN}{self.mouth:02d}°{RESET}   (Neutral: 0°, Límite seguro: 0-12°)\n"
+            f" {m1_mark} Boca / Mandíbula : [{m_bar}] {B_GREEN}{self.mouth:02d}°{RESET}   (Neutral: 50°, Límite seguro: 50-95°)\n"
             f" {m2_mark} Ceja Izquierda   : [{l_bar}] {B_GREEN}{self.brow_left:03d}°{RESET}  (Neutral: 100°, Límite: 80-140°)\n"
             f" {m3_mark} Ceja Derecha     : [{r_bar}] {B_GREEN}{self.brow_right:03d}°{RESET}  (Neutral: 85°, Límite: 70-140°)\n\n"
             f" Motor activo seleccionado : {B_YELLOW}{active_name}{RESET}\n"

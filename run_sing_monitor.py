@@ -58,10 +58,12 @@ class VocalEnvelope:
     MIN_RANGE = 0.002
     CLOSE_LEVEL = 0.08
 
-    def __init__(self, max_mouth: int, agc_window_s: float, curve: float, vibrato_depth: float = 0.15):
+    def __init__(self, max_mouth: int, agc_window_s: float, curve: float, vibrato_depth: float = 0.15, min_mouth: int = 0):
+        self.min_mouth = min_mouth
         self.max_mouth = max_mouth
         self.curve = curve
         self.vibrato_depth = vibrato_depth
+        self.last_mouth = min_mouth
         self.att = 1.0 - math.exp(-FRAME_S / 0.015)   # Ataque ~15 ms
         self.rel = 1.0 - math.exp(-FRAME_S / 0.060)   # Caída ~60 ms
         self.peak_decay = math.exp(-FRAME_S / agc_window_s)
@@ -75,6 +77,7 @@ class VocalEnvelope:
         self.peak = 0.0
         self.sustain_frames = 0
         self.time_s = 0.0
+        self.last_mouth = self.min_mouth
 
     def process(self, rms: float, voice_active: bool) -> Tuple[int, float]:
         self.time_s += FRAME_S
@@ -95,7 +98,8 @@ class VocalEnvelope:
 
         if not voice_active or level < self.CLOSE_LEVEL:
             self.sustain_frames = 0
-            return 0, level if voice_active else 0.0
+            self.last_mouth = self.min_mouth
+            return self.min_mouth, level if voice_active else 0.0
 
         # Seguimiento de notas sostenidas
         if level > 0.20:
@@ -110,7 +114,20 @@ class VocalEnvelope:
             mod = 1.0 + (vib * self.vibrato_depth)
 
         modulated_level = min(1.0, max(0.0, level * mod))
-        return int(round((modulated_level ** self.curve) * self.max_mouth)), level
+        angle = self.min_mouth + (modulated_level ** self.curve) * (self.max_mouth - self.min_mouth)
+        target = int(round(angle))
+
+        # Compuerta anti-castañeo: despegue firme sobre el reposo
+        if target < self.min_mouth + 3:
+            target = self.min_mouth
+
+        # Zona muerta: ignora micro-temblores menores a 2°
+        if abs(target - self.last_mouth) < 2:
+            target = self.last_mouth
+        else:
+            self.last_mouth = target
+
+        return target, level
 
 
 class BassBeatDetector:
@@ -640,7 +657,7 @@ async def run_sing(enable_bench: bool = True) -> None:
     band_mid = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
     band_side = VocalBandFilter(sc.band_low_hz, sc.band_high_hz)
     beat_detector = BassBeatDetector()
-    envelope = VocalEnvelope(config.servos.mouth.max, sc.agc_window_s, current_curve, current_vibrato)
+    envelope = VocalEnvelope(config.servos.mouth.max, sc.agc_window_s, current_curve, current_vibrato, min_mouth=config.servos.mouth.min)
     brows = MusicalEyebrows(sc.eyebrow_base, sc.eyebrow_peak)
     bench = SingBenchmark(enabled=enable_bench)
     vad_buf = np.zeros(VAD_WINDOW, dtype=np.float32)

@@ -31,6 +31,7 @@ class RMSLipSync:
         self.max_rms = max_rms
         self.prev_rms = 0.0
         self.step_count = 0
+        self.last_mouth = servos_config.mouth.neutral
 
     def compute_rms(self, pcm_data: bytes) -> float:
         """Calcula el RMS normalizado (0.0 a 1.0) para una ventana de audio PCM int16 mono."""
@@ -45,12 +46,29 @@ class RMSLipSync:
         self.prev_rms = smoothed
 
         if smoothed <= self.min_rms:
+            self.last_mouth = self.config.mouth.neutral
             return self.config.mouth.neutral
 
         # Mapeo lineal normalizado al rango configurado
         ratio = min(1.0, max(0.0, (smoothed - self.min_rms) / (self.max_rms - self.min_rms)))
         angle = self.config.mouth.min + ratio * (self.config.mouth.max - self.config.mouth.min)
-        return int(np.clip(angle, self.config.mouth.min, self.config.mouth.max))
+        target = int(np.clip(angle, self.config.mouth.min, self.config.mouth.max))
+
+        span = self.config.mouth.max - self.config.mouth.min
+        min_open = self.config.mouth.min + (3 if span > 20 else 1)
+        deadband = 2 if span > 20 else 1
+
+        # 1. Compuerta anti-castañeo: despegue firme sobre el reposo
+        if target < min_open:
+            target = self.config.mouth.neutral
+
+        # 2. Zona muerta: ignora micro-temblores menores a 2°
+        if abs(target - self.last_mouth) < deadband:
+            target = self.last_mouth
+        else:
+            self.last_mouth = target
+
+        return target
 
     def map_command(self, pcm_window: bytes, emotion: Emotion) -> ServoCommand:
         """Genera un ServoCommand completo con apertura de boca y cejas dinámicas y simétricas."""
@@ -90,6 +108,7 @@ class RMSLipSync:
         return ServoCommand(mouth=mouth_angle, eyebrow_left=ci, eyebrow_right=cd)
 
     def reset(self) -> None:
-        """Reinicia el filtro exponencial y el contador de pasos."""
+        """Reinicia el filtro exponencial, el contador de pasos y la posición previa."""
         self.prev_rms = 0.0
         self.step_count = 0
+        self.last_mouth = self.config.mouth.neutral
