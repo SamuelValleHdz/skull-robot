@@ -1,43 +1,36 @@
 # Arquitectura del Sistema - Skull Robot
 
-## Visión General de los 4 Módulos
+## Visión General de los Módulos
 
-```
-       +-------------------------------------------------------------+
-       |                        audio_monitor                        |
-       |  - Silero-VAD (voz, música, silencio)                       |
-       |  - Lee flag ROBOT_SPEAKING (anti-eco: ignora mic si habla)  |
-       +------------------------------+------------------------------+
-                                      | Audio Mic
-                                      v
+```text
        +-------------------------------------------------------------+
        |                            brain                            |
-       |  - STT: faster-whisper (español)                            |
-       |  - LLM: LM Studio (OpenAI API local http://localhost:1234)  |
-       |  - Extracción de emoción: [feliz],[triste],[enojado],etc.   |
-       |  - Buffer de oraciones por streaming                        |
-       |  - TTS: edge-tts (es-MX-DaliaNeural u otra)                 |
-       |  - Activa/Desactiva flag ROBOT_SPEAKING                     |
+       |  - STT: faster-whisper (offline, con pausa anti-eco)        |
+       |  - LLM: LM Studio (OpenAI API local con memoria corta)      |
+       |  - Extracción de emoción por frase: [enojado], [sorprendido]|
+       |  - Buffer de oraciones por streaming (SentenceBuffer)       |
+       |  - TTS (Strategy Pattern): Kokoro, Piper, Edge-TTS          |
        +------------------------------+------------------------------+
-                                      | asyncio.Queue
-                                      | (AudioChunk + Emotion)
+                                      | AudioChunk + Emotion
                                       v
        +-------------------------------------------------------------+
-       |                          controller                         |
-       |  - Recibe audio + emoción                                   |
-       |  - Calcula RMS en ventanas de 40ms con suavizado exponencial|
-       |  - Mapea RMS a ángulo de boca (0-60°)                       |
-       |  - Mapea emoción a cejas (CI: 0-180°, CD: 0-180°)           |
-       |  - Aplica compensación de latencia Bluetooth (BT_DELAY_MS)  |
-       |  - Envía comandos mediante TransportInterface               |
+       |                     controller / sing                       |
+       |  - Modo Habla: RMSLipSync en ventanas de 40 ms              |
+       |  - Modo Canto: LRCLIB en RAM + fallback Mid/Side + Silero   |
+       |  - Escalamiento dinámico al rango físico (50°-80°, neut 50°)|
+       |  - Filtro anti-temblor (deadband >= 2° y compuerta)         |
+       |  - Mapeo de emociones / groove musical a cejas (CI, CD)     |
+       |  - Compensación de latencia Bluetooth (bt_delay_ms)         |
+       |  - Envía comandos mediante BaseTransport                    |
        +------------------------------+------------------------------+
-                                      | TransportInterface
-                                      | (Serial USB o MQTT/WiFi)
+                                      | BaseTransport
+                                      | (Serial USB, MQTT/WiFi, Mock)
                                       v
        +-------------------------------------------------------------+
        |                       esp32_firmware                        |
-       |  - Recibe: "M:<0-60>,CI:<0-180>,CD:<0-180>\n"               |
-       |  - Controla 3 servos (ESP32Servo) con interpolación suave   |
+       |  - Recibe: "M:<50-95>,CI:<0-180>,CD:<0-180>\n"              |
+       |  - Controla 3 servos SF006C (ESP32Servo) a 50 Hz            |
+       |  - Límites PWM seguros: 1000-2000 us                        |
        |  - Failsafe: Regresa a neutral si pasan 2 s sin comandos    |
        +-------------------------------------------------------------+
 ```
@@ -47,12 +40,11 @@
 ## Contratos de Datos e Interfaces
 
 ### 1. Etiquetas de Emoción
-El LLM SIEMPRE inicia la respuesta con una etiqueta entre corchetes:
-- `[feliz]`
-- `[triste]`
+El LLM inicia cada oración con una etiqueta entre corchetes:
 - `[enojado]`
 - `[sorprendido]`
 - `[neutral]`
+*(También soportadas por el parser: `[feliz]`, `[triste]`).*
 
 Si el LLM no incluye la etiqueta, el parser asigna `[neutral]` por defecto.
 
@@ -60,28 +52,25 @@ Si el LLM no incluye la etiqueta, el parser asigna `[neutral]` por defecto.
 ```python
 @dataclass
 class AudioChunk:
-    pcm_data: bytes          # Audio en PCM lineal 16-bit mono a 24kHz o float32
-    sample_rate: int         # Tasa de muestreo (ej. 24000)
-    emotion: str             # "feliz", "triste", etc.
+    pcm_data: bytes          # Audio en PCM lineal 16-bit mono
+    sample_rate: int         # Tasa de muestreo (ej. 24000 Hz en Kokoro)
+    emotion: str             # "enojado", "sorprendido", "neutral", etc.
     sentence_index: int      # Índice de la oración en el turno de habla
     is_final: bool           # True si es el último chunk del turno
 ```
 
 ### 3. Protocolo hacia el ESP32
 Formato de línea terminado en `\n`:
-`M:<0-60>,CI:<0-180>,CD:<0-180>\n`
-- `M`: Ángulo de apertura de la boca (0 = cerrada, 60 = máxima apertura).
-- `CI`: Ángulo de la ceja izquierda (0 a 180°).
-- `CD`: Ángulo de la ceja derecha (0 a 180°).
+`M:<50-95>,CI:<0-180>,CD:<0-180>\n`
+- `M`: Ángulo de apertura de la mandíbula (`50` = cerrada/neutral, `80` = apertura estándar en habla, `95` = tope físico máximo).
+- `CI`: Ángulo de la ceja izquierda (`0` a `180°`, neutral `100°`).
+- `CD`: Ángulo de la ceja derecha (`0` a `180°`, neutral `85°`).
 
-### 4. Capa de Transporte Desacoplada (`TransportInterface`)
-Permite cambiar sin modificar el controlador:
-- `SerialTransport`: Escribe directo al puerto serial (`/dev/ttyUSB0` o `/dev/cu.usbserial*`).
+### 4. Capa de Transporte Desacoplada (`BaseTransport`)
+Permite cambiar el medio físico sin modificar el controlador:
+- `SerialTransport`: Escribe directo al puerto serial (`/dev/ttyUSB*`, `/dev/ttyACM*`).
 - `MqttTransport`: Publica el payload al topic `skull/servos` mediante broker MQTT.
-- `MockTransport`: Imprime los valores en consola o grafica para pruebas sin hardware.
+- `MockTransport`: Imprime los valores en consola para pruebas sin hardware.
 
-### 5. Flag de Anti-eco (`ROBOT_SPEAKING`)
-- Instancia compartida de `asyncio.Event`.
-- Mientras `ROBOT_SPEAKING` esté activo:
-  1. `audio_monitor` silencia la captura de micrófono para evitar retroalimentación.
-  2. `controller` permite el movimiento de la boca en base al RMS del audio del robot.
+### 5. Control Anti-eco en Conversación (`run_voice_chat.py`)
+- Mientras el STT transcribe, el LLM genera y el TTS reproduce en bocina física, se pausa la captura de micrófono (`mic.pause_listening()`) para evitar retroalimentación acústica con la propia voz del robot.
