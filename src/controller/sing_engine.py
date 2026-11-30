@@ -133,19 +133,95 @@ class BassBeatDetector:
 
 
 class MusicalEyebrows:
-    """Cejas con inteligencia musical: siguen el ritmo en solos y la tensión al cantar."""
+    """Cejas con inteligencia musical: siguen el ritmo, amplitud y emoción espectral de la onda."""
 
-    def __init__(self, base: int = 98, peak: int = 124):
+    MOOD_HOLD_FRAMES = 20  # ~0.4s a 50 Hz para evitar cambios bruscos por frame
+
+    def __init__(
+        self,
+        base: int = 100,
+        peak: int = 134,
+        base_right: Optional[int] = None,
+        frown_left: int = 82,
+        frown_right: int = 72,
+        sample_rate: int = SAMPLE_RATE,
+    ):
         self.base = base
+        self.base_right = base if base_right is None else base_right
         self.peak = peak
-        self.vocal_energy = 0.0
-        self.beat_rebound = 0.0
-        self.tick = 0
+        self.frown_left = frown_left
+        self.frown_right = frown_right
+        self.sample_rate = sample_rate
+        self.reset()
 
     def reset(self) -> None:
         self.vocal_energy = 0.0
         self.beat_rebound = 0.0
+        self.mood_energy = 0.0
+        self.energy_base = 0.0
+        self.mood_brightness = 0.5
+        self.brightness_base = 0.5
+        self._mood_init = False
+        self.mood = "neutral"
+        self._mood_hold = 0
+        self.last_left = float(self.base)
+        self.last_right = float(self.base_right)
         self.tick = 0
+
+    def _update_mood(
+        self,
+        frame: Optional[np.ndarray],
+        mid_rms: float,
+        beat_impact: float,
+        voice_level: float,
+    ) -> None:
+        """Estima emoción musical relativa al promedio de la propia canción."""
+        if frame is None or len(frame) == 0:
+            return
+
+        spectrum = np.abs(np.fft.rfft(frame))
+        freqs = np.fft.rfftfreq(len(frame), d=1.0 / self.sample_rate)
+        low_mask = (freqs >= 40) & (freqs <= 350)
+        high_mask = (freqs >= 1400) & (freqs <= 5000)
+
+        low_e = float(np.mean(spectrum[low_mask] ** 2)) + 1e-12
+        high_e = float(np.mean(spectrum[high_mask] ** 2)) + 1e-12
+        brightness = high_e / (high_e + low_e)
+        energy_in = min(1.0, mid_rms * 2.5 + beat_impact * 0.25)
+
+        if not self._mood_init:
+            self.mood_brightness = brightness
+            self.brightness_base = brightness
+            self.mood_energy = energy_in
+            self.energy_base = energy_in
+            self._mood_init = True
+
+        self.mood_brightness += (brightness - self.mood_brightness) * 0.20
+        self.brightness_base += (brightness - self.brightness_base) * 0.015
+        self.mood_energy += (energy_in - self.mood_energy) * 0.20
+        self.energy_base += (energy_in - self.energy_base) * 0.015
+
+        if self._mood_hold > 0:
+            self._mood_hold -= 1
+            return
+
+        rel_bright = self.mood_brightness - self.brightness_base
+        rel_energy = self.mood_energy - self.energy_base
+
+        if (rel_bright < -0.05 and (rel_energy > 0.05 or beat_impact > 0.40)) or (
+            beat_impact > 0.75 and rel_bright < 0.0
+        ):
+            new_mood = "angry"
+        elif voice_level > 0.75 or (rel_bright > 0.06 and self.mood_energy > 0.25):
+            new_mood = "surprised"
+        elif self.mood_energy > 0.12:
+            new_mood = "happy"
+        else:
+            new_mood = "neutral"
+
+        if new_mood != self.mood:
+            self.mood = new_mood
+            self._mood_hold = self.MOOD_HOLD_FRAMES
 
     def update(
         self,
@@ -153,41 +229,58 @@ class MusicalEyebrows:
         voice_active: bool,
         beat_impact: float = 0.0,
         music_playing: bool = True,
+        frame: Optional[np.ndarray] = None,
+        mid_rms: float = 0.0,
     ) -> Tuple[int, int]:
         self.tick += 1
-        span = self.peak - self.base
+        span = max(1, self.peak - self.base)
+
+        if music_playing:
+            self._update_mood(frame, mid_rms, beat_impact, voice_level)
 
         if voice_active:
-            # 1. Modo Cantante: Sigue el esfuerzo vocal con ataque rápido
-            alpha = 0.30 if voice_level > self.vocal_energy else 0.08
+            alpha = 0.32 if voice_level > self.vocal_energy else 0.09
             self.vocal_energy += (voice_level - self.vocal_energy) * alpha
+            asym = (self.vocal_energy ** 2) * 6.0
 
-            # Gesto de cantante: arqueo asimétrico en notas altas (> 50% de volumen)
-            asym = (self.vocal_energy ** 2) * 5.0
-
-            left_target = self.base + (span * self.vocal_energy) + asym
-            right_target = self.base + (span * self.vocal_energy) - (asym * 0.3)
+            if self.mood == "angry":
+                # Fruncido intenso con modulación por golpe de voz/bombo
+                lift = 0.25 * self.vocal_energy
+                left_target = self.frown_left + (self.base - self.frown_left) * lift - (beat_impact * 3.0)
+                right_target = self.frown_right + (self.base_right - self.frown_right) * lift - (beat_impact * 3.0)
+            elif self.mood == "surprised":
+                boost = 0.35 + 0.65 * self.vocal_energy
+                left_target = self.base + (span * boost) + asym
+                right_target = self.base_right + (span * boost) - (asym * 0.25)
+            else:
+                left_target = self.base + (span * self.vocal_energy) + asym
+                right_target = self.base_right + (span * self.vocal_energy) - (asym * 0.3)
 
         elif music_playing:
-            # 2. Modo Instrumental / Groove: Rebota con el bombo y pone cara de atención
             self.vocal_energy *= 0.85
+            self.beat_rebound = max(beat_impact * 0.70, self.beat_rebound * 0.78)
 
-            # El bombo levanta un resorte que decae suavemente
-            self.beat_rebound = max(beat_impact * 0.45, self.beat_rebound * 0.75)
-
-            # Ceja izquierda ligeramente arqueada ("escuchando el solo") + rebote de compás
-            groove_offset = span * (0.12 + self.beat_rebound)
-            left_target = self.base + groove_offset + 3.0
-            right_target = self.base + groove_offset
+            if self.mood == "angry":
+                pulse = self.beat_rebound * 10.0
+                left_target = self.frown_left + pulse + 2.0
+                right_target = self.frown_right + pulse
+            else:
+                groove_offset = span * (0.14 + self.beat_rebound)
+                left_target = self.base + groove_offset + 4.0
+                right_target = self.base_right + groove_offset
 
         else:
-            # 3. Silencio total: reposo neutro
             self.vocal_energy *= 0.90
             self.beat_rebound *= 0.80
+            self.mood_energy *= 0.85
+            self.mood = "neutral"
+            self._mood_hold = 0
             left_target = float(self.base)
-            right_target = float(self.base)
+            right_target = float(self.base_right)
 
-        return int(round(left_target)), int(round(right_target))
+        self.last_left += (left_target - self.last_left) * 0.50
+        self.last_right += (right_target - self.last_right) * 0.50
+        return int(round(self.last_left)), int(round(self.last_right))
 
 
 EyebrowExpression = MusicalEyebrows
@@ -512,12 +605,18 @@ class SingEngine:
         self.capture = SystemAudioCapture(self.sc.source, self.sc.latency_ms)
         self.lyrics_sync = LyricsSync()
         self.lyrics_state = LyricsState()
+        self.lrc_enabled = True
+        self._last_lrc_track: Tuple[str, str] = ("", "")
 
         self._running = False
         self._stop_event = asyncio.Event()
 
     def cycle_device(self, step: int = 1) -> None:
         self.capture.cycle_device(step)
+
+    def toggle_lrc(self) -> bool:
+        self.lrc_enabled = not self.lrc_enabled
+        return self.lrc_enabled
 
     def toggle_bench(self) -> bool:
         return self.bench.toggle()
@@ -609,12 +708,18 @@ class SingEngine:
         band_side = VocalBandFilter(self.sc.band_low_hz, self.sc.band_high_hz)
         beat_detector = BassBeatDetector()
         envelope = VocalEnvelope(self.config.servos.mouth.max, self.sc.agc_window_s, self.mouth_curve, self.vibrato_depth, min_mouth=self.config.servos.mouth.min)
-        brows = MusicalEyebrows(self.sc.eyebrow_base, self.sc.eyebrow_peak)
-        vad_buf = np.zeros(VAD_WINDOW, dtype=np.float32)
-
         m_rng = self.config.servos.mouth
         l_rng = self.config.servos.eyebrow_left
         r_rng = self.config.servos.eyebrow_right
+
+        brows = MusicalEyebrows(
+            base=l_rng.neutral,
+            peak=l_rng.max - 6,
+            base_right=r_rng.neutral,
+            frown_left=l_rng.min + 2,
+            frown_right=r_rng.min + 2,
+        )
+        vad_buf = np.zeros(VAD_WINDOW, dtype=np.float32)
 
         frame_count = 0
         idle_sent = False
@@ -691,6 +796,10 @@ class SingEngine:
                 # Consultar MPRIS cada 8 cuadros (~160 ms)
                 if frame_count % 8 == 0:
                     self.lyrics_state = await self.lyrics_sync.poll()
+                    current_track = (self.lyrics_state.artist, self.lyrics_state.title)
+                    if self.lyrics_state.title and current_track != self._last_lrc_track:
+                        self._last_lrc_track = current_track
+                        self.lrc_enabled = True
 
                 # Cancelación Mid/Side
                 vocal_rms = max(0.0, mid_rms - (self.side_cancel * side_rms))
@@ -718,7 +827,8 @@ class SingEngine:
                 dsp_voice_active = (dsp_hangover_frames > 0) and (vocal_rms >= self.voice_threshold * 0.4)
 
                 # Decisión física final acoplada a letras
-                if self.lyrics_state.has_lyrics:
+                use_lrc = self.lrc_enabled and self.lyrics_state.has_lyrics
+                if use_lrc:
                     if not self.lyrics_state.is_vocal_section:
                         voice_active = False
                     else:
@@ -728,9 +838,9 @@ class SingEngine:
 
                 mouth, level = envelope.process(vocal_rms, voice_active)
                 music_playing = mid_rms > 0.006
-                brow_l, brow_r = brows.update(level, voice_active, beat_impact, music_playing)
+                brow_l, brow_r = brows.update(level, voice_active, beat_impact, music_playing, frame=mid, mid_rms=mid_rms)
 
-                if self.lyrics_state.has_lyrics:
+                if use_lrc:
                     self.bench.record(
                         track_info=f"{self.lyrics_state.artist} - {self.lyrics_state.title}",
                         lrc_has_lyrics=self.lyrics_state.has_lyrics,

@@ -79,6 +79,48 @@ def test_musical_eyebrows_expressive_dynamics():
     assert right_rest == 98
 
 
+def test_musical_eyebrows_waveform_emotions():
+    from run_sing_monitor import MusicalEyebrows, HOP, SAMPLE_RATE
+
+    eyebrows = MusicalEyebrows(base=100, peak=134, base_right=85, frown_left=82, frown_right=72)
+    t = np.arange(HOP) / SAMPLE_RATE
+
+    # 1. Mezcla base balanceada (graves + medios/agudos) -> emoción 'happy' (no atrapado en angry)
+    balanced = (0.15 * np.sin(2 * np.pi * 120 * t) + 0.15 * np.sin(2 * np.pi * 2000 * t)).astype(np.float32)
+    for _ in range(15):
+        left_hap, right_hap = eyebrows.update(
+            voice_level=0.4, voice_active=True, beat_impact=0.1, music_playing=True, frame=balanced, mid_rms=0.15
+        )
+    assert eyebrows.mood == "happy"
+    assert left_hap >= 100
+    assert right_hap >= 85
+
+    # 2. Drop pesado repentino (90 Hz fuerte sobre el promedio) -> 'angry' y cejas fruncidas
+    eyebrows._mood_hold = 0
+    heavy_bass = (0.30 * np.sin(2 * np.pi * 90 * t)).astype(np.float32)
+    left_ang, right_ang = 0, 0
+    for _ in range(25):
+        eyebrows._mood_hold = 0
+        left_ang, right_ang = eyebrows.update(
+            voice_level=0.5, voice_active=True, beat_impact=0.8, music_playing=True, frame=heavy_bass, mid_rms=0.30
+        )
+    assert eyebrows.mood == "angry"
+    assert left_ang < 100
+    assert right_ang < 85
+
+    # 3. Clímax vocal brillante (2500 Hz + voz alta) -> 'surprised' y arqueo alto
+    bright_vocal = (0.25 * np.sin(2 * np.pi * 2500 * t)).astype(np.float32)
+    left_sur, right_sur = 0, 0
+    for _ in range(25):
+        eyebrows._mood_hold = 0
+        left_sur, right_sur = eyebrows.update(
+            voice_level=0.95, voice_active=True, beat_impact=0.0, music_playing=True, frame=bright_vocal, mid_rms=0.25
+        )
+    assert eyebrows.mood == "surprised"
+    assert left_sur > 125
+    assert right_sur > 110
+
+
 def test_sing_benchmark_metrics(tmp_path):
     from run_sing_monitor import SingBenchmark
     test_csv = str(tmp_path / "test_bench.csv")
